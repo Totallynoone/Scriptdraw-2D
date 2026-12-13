@@ -191,7 +191,50 @@ self.onmessage=async function(event){const msg=event.data||{};try{if(msg.type===
 let tts=null,loading=null,files={},deviceUsed="wasm";
 function post(type,extra,tr){self.postMessage(Object.assign({type:type},extra||{}),tr||[]);}
 function onProgress(p){if(!p)return;if(p.status==="progress"&&p.total){files[p.file]={l:p.loaded||0,t:p.total};let l=0,t=0;for(const k in files){l+=files[k].l;t+=files[k].t;}post("loading",{pct:t?Math.min(1,l/t):0,loaded:l,total:t});}else if(p.status==="initiate"){post("loading",{pct:null,label:"Fetching "+String(p.file||"voice model").split("/").pop()+"…"});}}
-function loadModel(){if(tts)return Promise.resolve(tts);if(!loading)loading=(async function(){const mod=await import("https://esm.sh/kokoro-js@1.2.1?bundle"),K=mod.KokoroTTS,id="onnx-community/Kokoro-82M-v1.0-ONNX";const model=await K.from_pretrained(id,{device:"wasm",dtype:"q8",progress_callback:onProgress});deviceUsed="wasm";tts=model;post("modelReady",{device:deviceUsed});return model;})().catch(function(e){loading=null;throw e;});return loading;}
+async function installPersistentModelCache(){
+  if(!self.caches||!self.fetch)return false;
+  const cache=await self.caches.open("scriptdraw-kokoro-assets-v1");
+  if(self.__scriptdrawCachedFetch)return true;
+  const networkFetch=self.fetch.bind(self),inflight=new Map();
+  self.fetch=async function(input,init){
+    const request=new Request(input,init);
+    const url=new URL(request.url);
+    const isModelAsset=request.method==="GET"&&!request.headers.has("range")&&
+      (url.hostname==="huggingface.co"||url.hostname.endsWith(".huggingface.co")||
+       url.hostname==="cdn.jsdelivr.net"||url.hostname==="esm.sh");
+    if(!isModelAsset)return networkFetch(request);
+    try{
+      const hit=await cache.match(request);
+      if(hit){post("cache",{message:"Using saved Kokoro model files."});return hit;}
+    }catch(_){}
+    let pending=inflight.get(request.url);
+    if(!pending){
+      pending=(async function(){
+        const response=await networkFetch(request);
+        if(response&&response.ok&&response.status===200&&response.type!=="opaque"){
+          try{await cache.put(request,response.clone());}catch(err){post("cacheWarning",{message:"Browser storage could not save a model file: "+String(err&&err.message||err)});}
+        }
+        return response;
+      })().finally(function(){inflight.delete(request.url);});
+      inflight.set(request.url,pending);
+    }
+    return (await pending).clone();
+  };
+  self.__scriptdrawCachedFetch=true;
+  return true;
+}
+function loadModel(){
+  if(tts)return Promise.resolve(tts);
+  if(!loading)loading=(async function(){
+    const cacheReady=await installPersistentModelCache();
+    post("status",{message:cacheReady?"Checking saved Kokoro model files…":"Loading Kokoro model (persistent cache unavailable)…"});
+    const mod=await import("https://esm.sh/kokoro-js@1.2.1?bundle"),
+      K=mod.KokoroTTS,id="onnx-community/Kokoro-82M-v1.0-ONNX";
+    const model=await K.from_pretrained(id,{device:"wasm",dtype:"q8",progress_callback:onProgress});
+    deviceUsed="wasm";tts=model;post("modelReady",{device:deviceUsed,cache:cacheReady});return model;
+  })().catch(function(e){loading=null;throw e;});
+  return loading;
+}
 function splitSentences(t){const parts=String(t).match(/[^.!?…]+[.!?…]*["')\]]*\s*/g)||[String(t)],out=[];parts.forEach(function(p){p=p.trim();while(p.length>300){let k=p.lastIndexOf(",",300);if(k<80)k=p.lastIndexOf(" ",300);if(k<1)k=300;out.push(p.slice(0,k+1).trim());p=p.slice(k+1).trim();}if(p)out.push(p);});return out;}
 async function synth(model,sents,voice){const parts=[],segs=[];let total=0,rate=24000;for(let k=0;k<sents.length;k++){post("status",{message:"Generating speech… "+(k+1)+"/"+sents.length});const out=await model.generate(sents[k],{voice:voice}),pcm=out&&(out.audio||out.data);if(!pcm||!pcm.length)continue;rate=out.sampling_rate||24000;segs.push({text:sents[k],start:total/rate,end:(total+pcm.length)/rate});parts.push(pcm);total+=pcm.length;if(k<sents.length-1){const gap=Math.round(rate*.08);parts.push(new Float32Array(gap));total+=gap;}}if(!total)throw Error("The voice model returned no audio.");const pcm=new Float32Array(total);let o=0;parts.forEach(function(p){pcm.set(p,o);o+=p.length;});return{pcm:pcm,rate:rate,segments:segs};}
 async function encodeAac(pcm,rate){if(typeof AudioEncoder==="undefined"||typeof AudioData==="undefined")return null;const cfg={codec:"mp4a.40.2",sampleRate:rate,numberOfChannels:1,bitrate:64000},sup=await AudioEncoder.isConfigSupported(cfg);if(!sup.supported)return null;const out=[];let desc=null,err=null;const enc=new AudioEncoder({output:function(chunk,meta){const b=new Uint8Array(chunk.byteLength);chunk.copyTo(b);if(!desc&&meta&&meta.decoderConfig&&meta.decoderConfig.description){const d=meta.decoderConfig.description;desc=(d instanceof ArrayBuffer?new Uint8Array(d.slice(0)):new Uint8Array(d.buffer.slice(d.byteOffset,d.byteOffset+d.byteLength))).buffer;}out.push({type:chunk.type,timestamp:chunk.timestamp,duration:chunk.duration||0,data:b.buffer});},error:function(e){err=e;}});enc.configure(sup.config||cfg);for(let i=0;i<pcm.length;i+=1024){const n=Math.min(1024,pcm.length-i),d=new AudioData({format:"f32-planar",sampleRate:rate,numberOfFrames:n,numberOfChannels:1,timestamp:Math.round(i/rate*1000000),data:pcm.slice(i,i+n)});try{enc.encode(d);}finally{d.close();}if(enc.encodeQueueSize>8)await new Promise(function(r){setTimeout(r,4);});if(err)throw err;}await enc.flush();enc.close();if(err)throw err;if(!out.length||!desc)return null;return{packets:out,description:desc,codec:"mp4a.40.2"};}
@@ -440,6 +483,7 @@ $("audioFile").addEventListener("change",function(){loadAudio(this.files&&this.f
 $("audioClear").addEventListener("click",clearAudio);
 $("narration").addEventListener("input",sendNarration);
 $("ttsBtn").addEventListener("click",function(){
+  if(navigator.storage&&navigator.storage.persist){navigator.storage.persist().catch(function(){});}
   if(ttsOn){ttsId++;stopSpeech();narrating=false;setTtsBtn(false);}
   else speak(false,0);
 });
