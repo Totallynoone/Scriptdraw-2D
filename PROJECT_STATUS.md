@@ -15,7 +15,7 @@ A mobile-friendly prompt-to-animation web app. The user describes a vertical mot
 - 9:16, 1080×1920 Canvas preview.
 - Built-in synthwave fallback animation.
 - Generated code is validated and compiled in a dedicated Web Worker, not the page main thread.
-- Worker renders preview frames to ImageBitmap; main thread displays them.
+- Worker owns a private OffscreenCanvas and renders preview frames to ImageBitmap; main thread displays them on the visible HTML canvas.
 - Worker-side frame-by-frame MP4 encoding uses WebCodecs and mp4-muxer 5.1.5 when supported.
 - Main-thread watchdog can terminate an unresponsive Worker.
 - MediaRecorder WebM fallback is attempted when MP4/WebCodecs is unavailable.
