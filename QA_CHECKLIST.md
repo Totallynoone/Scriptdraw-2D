@@ -74,3 +74,16 @@ Mark an item complete only after actually performing the test. Record browser/de
 - [ ] Samsung Internet
 - [ ] Browser without WebCodecs H.264 support
 - [ ] Browser without WebGL support
+
+
+## Keyframe motion engine
+
+- [ ] Open the default scene and confirm the Synthwave title follows the default `titleX` track.
+- [ ] Edit a numeric track and confirm the preview updates without recompiling the animation.
+- [ ] Enter invalid JSON; confirm the text remains intact and an error is shown.
+- [ ] Switch scenes with valid and invalid motion JSON; confirm each scene retains its own text/data.
+- [ ] Test empty, single-keyframe, unsorted and duplicate-time tracks.
+- [ ] Test number, angle, vec2, colour and discrete interpolation.
+- [ ] Scrub and play across scene boundaries; verify scene-local keyframe time.
+- [ ] Export MP4 and compare motion timing with preview.
+- [ ] Run `node --test motion-engine.test.mjs`.
