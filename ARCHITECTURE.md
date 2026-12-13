@@ -13,6 +13,7 @@
 
 - Owns the UI, scene list and visible canvas.
 - Stores scene descriptors: name, source code, duration, outgoing transition type and transition duration.
+- Sends shader settings (enabled, intensity, speed, opacity) to the rendering Worker.
 - Validates the manual function signature and size before sending code to the rendering Worker.
 - Transfers the visible canvas to an OffscreenCanvas-backed rendering Worker.
 - Owns uploaded music decoding, analysis and preview playback.
@@ -29,7 +30,7 @@ Each scene descriptor sent to the Worker contains:
 - `transition`: outgoing transition to the next scene: `crossfade`, `wipe`, `slide`, `zoom` or `none`.
 - `transitionDuration`: transition duration, clamped to 0.1–2.0 seconds.
 
-The editor supports add, select, reorder and delete. Total project duration is capped at 60 seconds. The final scene's outgoing transition setting has no effect because there is no following scene.
+The editor supports add, select, reorder and delete. Total project duration is capped at 60 seconds.
 
 ## Rendering Worker
 
@@ -37,14 +38,17 @@ The editor supports add, select, reorder and delete. Total project duration is c
 - Compiles each render function in the Worker.
 - Owns the preview OffscreenCanvas and a separate OffscreenCanvas for export.
 - Renders deterministic frames for preview seeking and export.
-- Reuses two offscreen layers while a transition is active.
+- Reuses transparent offscreen 2D layers while scenes are rendered and transitions are active.
 - Uses the same transition compositor for preview and MP4 export:
   - Crossfade: eased alpha blend.
   - Wipe: incoming scene is revealed from left to right.
   - Slide: outgoing scene moves left as incoming scene enters from right.
   - Zoom: outgoing scene scales out while incoming scene scales in.
   - Cut: no transition.
-- Transition timing is centred on the boundary between adjacent scenes and constrained by the adjacent scene durations.
+- Transition timing is centred on the boundary between adjacent scenes and constrained by adjacent scene durations.
+- Can render a procedural WebGL background to a separate OffscreenCanvas. A GLSL fragment shader uses 3D simplex noise and uniforms for time, intensity and opacity.
+- Composites the WebGL background below transparent scene layers in the common renderFrame path, so preview and MP4 export use the same shader output for a given timestamp.
+- Handles WebGL initialisation failure and context-loss by disabling the background and reporting a warning.
 - Draws narration captions when the renderer does not appear to draw the active caption itself.
 - Encodes MP4 with WebCodecs and `mp4-muxer` 5.1.5.
 
@@ -71,7 +75,7 @@ The Worker supplies logical dimensions, scene duration, frame rate, scene index/
 
 ## Known limitations
 
-- The WebGL liquid background is not implemented yet.
+- WebGL support and context-loss recovery have not been verified in target mobile browsers.
 - Cache Storage does not guarantee permanent offline model availability.
 - MP4 export depends on WebCodecs H.264 and dynamic import of mp4-muxer.
 - Mobile device QA remains outstanding.
