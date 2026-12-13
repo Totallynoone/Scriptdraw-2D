@@ -14,22 +14,25 @@ Read README.md, ARCHITECTURE.md, PROJECT_STATUS.md, ROADMAP.md and QA_CHECKLIST.
 - Optional uploaded music is analysed for bass/mid/treble reactivity and mixed into export where AAC support permits.
 - No LLM, AI code generation, Groq integration or API-key settings feature.
 
-## Current scene implementation
+## Current Pro features
 
-- User-facing multi-scene list supports add, select, reorder and delete.
-- Each scene has its own render function and duration.
-- Each scene stores an outgoing transition type and duration.
-- Transition types: crossfade, wipe, slide, zoom and cut.
-- The same Worker compositor is used for preview and export.
-- Total timeline duration is capped at 60 seconds.
-- WebGL liquid shader background is not implemented yet.
+- User-facing multi-scene list: add, select, reorder and delete.
+- Per-scene renderer code and duration.
+- Per-scene outgoing transition: crossfade, wipe, slide, zoom or cut.
+- Configurable transition duration.
+- Shared transition compositor for preview and MP4 export.
+- Total project duration capped at 60 seconds.
+- Procedural WebGL liquid background using GLSL 3D simplex noise.
+- Shader enable/disable, intensity, speed and opacity controls.
+- Shader is rendered in the Worker and composited in the common renderFrame path used by preview and export.
+- Shader context loss/initialisation failure disables the effect and reports a warning.
 
 ## Non-negotiable constraints
 
 1. Preserve manual code paste; do not reintroduce AI code generation.
 2. Do not add Groq/OpenAI/other API-key integrations.
 3. Preserve OffscreenCanvas, deterministic WebCodecs MP4 export, audio mixing, music upload and Kokoro TTS/cache.
-4. Ensure preview and export use the same scene/transition configuration.
+4. Ensure preview and export use the same scene, transition and shader render path.
 5. Do not claim the Worker is a hardened sandbox.
 6. Avoid heavy dependencies or splitting the app into multiple source files without explicit approval.
 7. Inspect the current branch before editing; chat summaries may be stale.
