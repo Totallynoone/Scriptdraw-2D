@@ -1,0 +1,1213 @@
+1. Evaluator & Engine Architecture
+   To support deterministic, frame-accurate motion across scrubbing, real-time OffscreenCanvas playback, and offline WebCodecs MP4 export without external dependencies or DOM coupling, the engine is split into three clean layers:
+
+- Versioned Scene Motion Model (scene.motion):
+  - Each scene owns an isolated motion object ({ version: 1, parameters: [...] }). Legacy scenes without motion default safely to { version: 1, parameters: [] }.
+  - Parameters are keyed by stable ids and expose a name (injected into meta.motion[name]), a type ("number", with "angle", "vec2", "color", and "discrete" supported in the interpolation router for Phase 2+), and a keyframes array sorted stably by (time, originalIndex) so duplicate timestamps resolve deterministically without mutating source IDs.
+- Pure Deterministic Evaluator (MotionEngine):
+  - Implemented as an IIFE (MotionEngine) with zero DOM or browser globals, embedded directly inside #worker-source so the render worker evaluates motion identically during playback, seeking, and frame-by-frame MP4 export.
+  - For each valid parameter track:
+    - Empty track: Safely skipped.
+    - Single keyframe / clamping: Returns the first keyframe value when localTime <= first.time and the final keyframe value when localTime >= last.time.
+    - Segment lookup & easing: Binary-searches the active interval [k0, k1], computes normalized linear progress u = \frac{t - t_0}{t_1 - t_0} (handling t_1 - t_0 \le 0 safely), applies the outgoing keyframe's easing from an extensible EASINGS registry (linear, easeIn, easeOut, easeInOut, backOut, elasticOut), and interpolates via a type-dispatched INTERPOLATORS table.
+  - Invalid parameter entries, non-finite numbers, or malformed structures are sanitized or skipped rather than throwing inside the render loop.
+- Worker & UI Integration:
+  - compile(list) normalizes each scene's motion payload alongside code, duration, transition, and transitionDuration.
+  - During paintScene(), MotionEngine.evaluate(s.motion, local) runs at the scene-local timestamp local and attaches motion: evaluatedMotion to the existing meta object passed to s.fn(c, local, meta), preserving width, height, duration, fps, scene, sceneCount, totalDuration, audio, subtitle, and hasVideo.
+  - Added a Motion Data (JSON) panel in the editor with live validation, inline error reporting (without wiping invalid user text), per-scene persistence when switching/reordering/adding scenes, a live update message (type: "motion") so edits reflect immediately in preview without full recompilation, and a Reset Default helper.
+
+2. Modified & Created Files
+
+- Modified: index.html (supplied as index (9).html from pro-motion-graphics)
+  - Added #worker-source embedded MotionEngine (schema normalization, extensible easing registry, multi-type interpolation architecture, deterministic evaluator).
+  - Updated worker compile(), paintScene(), and self.onmessage (type: "motion") to pass meta.motion to render(ctx, time, meta).
+  - Updated fallbackCode (Synthwave 1984) so "SYNTHWAVE 1984" X-position is driven by meta.motion.titleX when defined, falling back to w / 2.
+  - Added the Motion Data (JSON) UI section (#motionJson, #motionError, #motionSummary, #motionResetBtn) styled with the existing Tailwind/dark-panel design language and mobile-friendly touch targets.
+  - Wired per-scene motion state into scenes, saveActiveScene(), loadSceneIntoEditor(), addScene(), startWorker(), and live JSON input handlers.
+- Created (Test Suite): motion-engine.test.mjs (Node built-in node:test suite covering all mathematical, boundary, easing, validation, and Synthwave integration cases).
+
+3. Complete Updated index.html
+
+<!doctype html>  <html lang="en">  
+<head>  
+<meta charset="UTF-8">  
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">  
+<meta name="theme-color" content="#09090b">  
+<title>ScriptDraw 2D — Manual Animation Engine</title>  
+<script src="https://cdn.tailwindcss.com"></script>  
+<style>  
+:root{color-scheme:dark}  
+*{box-sizing:border-box}  
+body{margin:0;background:#09090b;color:#f4f4f5;font-family:system-ui,-apple-system,sans-serif}  
+.panel{background:#18181b;border:1px solid #303036;border-radius:14px;padding:16px}  
+.btn{border-radius:9px;padding:10px 14px;font-weight:700;color:#fff!important;border:1px solid transparent;transition:background-color .15s,border-color .15s}  
+.btn:focus-visible{outline:2px solid #c4b5f6;outline-offset:2px}  
+.btn:disabled{opacity:.48;cursor:not-allowed}  
+.primary{background:#6d28d9!important;border-color:#8b5cf6!important}  
+.primary:hover:not(:disabled){background:#7c3aed!important}  
+.secondary{background:#3f3f46!important;border-color:#52525b!important}  
+.secondary:hover:not(:disabled){background:#52525b!important}  
+.btn-export{background:#047857!important;border-color:#10b981!important}  
+.btn-export:hover:not(:disabled){background:#059669!important}  
+textarea,select{background:#09090b;border:1px solid #3f3f46;border-radius:9px;color:#f4f4f5;padding:10px;width:100%}  
+textarea:focus,select:focus{outline:1px solid #8b5cf6;border-color:#8b5cf6}  
+input[type=range]{accent-color:#a78bfa;width:100%}  
+#canvasShell{width:min(100%,340px);aspect-ratio:9/16;max-height:65vh;background:#050507;border:4px solid #27272a;border-radius:12px;padding:5px;overflow:hidden;box-shadow:0 10px 30px #0008}  
+#previewCanvas{display:block;width:100%;height:100%;object-fit:contain;border-radius:8px}  
+.muted{color:#a1a1aa}  
+.offscreen{position:fixed;left:-9999px;top:0;width:2px;height:2px;opacity:0;pointer-events:none}  
+.mono{font-family:ui-monospace,SFMono-Regular,monospace}  
+#logBox{max-height:110px;overflow:auto;font-size:11px;color:#a1a1aa;background:#09090bcc;border-radius:8px;padding:7px;width:100%}  
+.progress{height:7px;background:#27272a;border-radius:99px;overflow:hidden}  
+.progress>div{height:100%;width:0;background:#10b981;transition:width .1s}  
+#manualCode{min-height:360px;resize:vertical;font:12px/1.55 ui-monospace,SFMono-Regular,monospace;tab-size:2}  
+#motionJson{min-height:220px;resize:vertical;font:12px/1.5 ui-monospace,SFMono-Regular,monospace;tab-size:2}  
+#motionJson.invalid{border-color:#f43f5e}  
+#narration{min-height:100px;resize:vertical}  
+.scene-row{display:flex;align-items:center;gap:6px;padding:8px;border:1px solid #3f3f46;border-radius:8px;background:#09090b}  
+.scene-row.active{border-color:#8b5cf6;background:#211638}  
+.scene-row button{font-size:11px;padding:5px 8px}  
+.scene-meta{font-size:10px;color:#a1a1aa;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}  
+.shader-controls{border-top:1px solid #3f3f46;padding-top:14px}  
+@media(max-width:640px){#manualCode{min-height:300px}#motionJson{min-height:200px}}  
+</style>  
+</head>  
+<body class="min-h-screen flex flex-col">  
+<header class="border-b border-zinc-800 bg-zinc-900/70 p-4 flex justify-between items-center gap-3">  
+  <div><h1 class="text-xl font-bold tracking-tight">ScriptDraw <span class="text-violet-400">2D</span></h1><p class="text-[11px] text-zinc-500">Manual Canvas animation engine</p></div>  
+  <span id="status" role="status" class="text-xs text-zinc-400 font-mono">Booting engine…</span>  
+</header>  
+<main class="flex-1 max-w-6xl mx-auto w-full p-3 sm:p-4 grid lg:grid-cols-2 gap-4 items-start">  
+  <section class="panel flex flex-col items-center gap-4">  
+    <div class="w-full max-w-[340px] flex justify-between items-center"><b class="text-sm">Canvas Preview</b><span id="previewResolution" class="text-xs muted mono">540 × 960</span></div>  
+    <div id="canvasShell"><canvas id="previewCanvas" width="540" height="960"></canvas></div>  
+    <div class="w-full max-w-[340px] space-y-3">  
+      <div class="flex gap-2 items-center"><button id="playBtn" class="btn secondary text-sm" disabled>▶ Play</button><input id="scrubber" type="range" min="0" max="15" step="0.01" value="0" disabled><span id="timeLabel" class="text-xs mono w-14 text-right">0.00s</span></div>  
+      <div class="grid grid-cols-2 gap-2"><button id="exportBtn" class="btn btn-export text-sm" disabled>Export MP4</button><select id="exportQuality" class="text-xs" aria-label="Export quality"><option value="high">1080p 60fps</option><option value="fast">720p 30fps</option></select></div>  
+      <button id="resetBtn" class="btn secondary text-xs w-full">Reset preview</button>  
+      <div id="progressWrap" class="hidden space-y-1"><div class="progress"><div id="progressBar"></div></div><p id="progressLabel" class="text-xs muted mono">Preparing export…</p></div>  
+    </div>  
+    <div id="logBox" aria-live="polite">Engine starting…</div>  
+  </section>  
+  <section class="panel space-y-5">  
+    <div class="border-b border-zinc-800 pb-4">  
+      <div class="flex items-center justify-between gap-2 mb-2"><b class="text-sm">Scenes</b><button id="addSceneBtn" type="button" class="btn primary text-xs">+ Add Scene</button></div>  
+      <div id="sceneList" class="space-y-2" aria-label="Animation scenes"></div>  
+      <div class="grid grid-cols-2 gap-2 mt-3">  
+        <label class="text-xs muted">Scene duration (seconds)<input id="sceneDuration" type="number" min="0.5" max="60" step="0.5" value="15" class="mt-1 w-full rounded-lg border border-zinc-700 bg-zinc-950 p-2 text-sm text-white"></label>  
+        <label class="text-xs muted">Transition to next scene<select id="sceneTransition" class="mt-1 text-sm"><option value="crossfade">Crossfade</option><option value="wipe">Wipe</option><option value="slide">Slide</option><option value="zoom">Zoom</option><option value="none">Cut (none)</option></select></label>  
+      </div>  
+      <label class="block text-xs muted mt-2">Transition duration: <span id="transitionDurationLabel">0.5s</span><input id="transitionDuration" type="range" min="0.1" max="2" step="0.1" value="0.5" class="mt-1"></label>  
+      <p class="text-[10px] muted mt-2">Transitions apply at the boundary after the selected scene. The final scene has no outgoing transition.</p>  
+    </div>  
+    <div class="shader-controls">  
+      <div class="flex items-center justify-between gap-3"><label for="shaderEnabled" class="text-sm font-semibold">Liquid WebGL Background</label><input id="shaderEnabled" type="checkbox" class="h-4 w-4 accent-violet-500"></div>  
+      <label class="block text-xs muted mt-3">Distortion intensity: <span id="shaderIntensityLabel">0.55</span><input id="shaderIntensity" type="range" min="0" max="1" step="0.05" value="0.55" class="mt-1"></label>  
+      <label class="block text-xs muted mt-2">Animation speed: <span id="shaderSpeedLabel">1.0×</span><input id="shaderSpeed" type="range" min="0" max="2" step="0.1" value="1" class="mt-1"></label>  
+      <label class="block text-xs muted mt-2">Background opacity: <span id="shaderOpacityLabel">0.85</span><input id="shaderOpacity" type="range" min="0" max="1" step="0.05" value="0.85" class="mt-1"></label>  
+      <p class="text-[10px] muted mt-2">Rendered in the Worker and composited beneath scene layers, so the effect is included in preview and MP4 export.</p>  
+    </div>  
+    <div>  
+      <div class="flex items-center justify-between gap-2 mb-2"><label for="manualCode" class="text-sm font-semibold">Animation Code</label><span id="codeSummary" class="text-[10px] muted mono"></span></div>  
+      <textarea id="manualCode" spellcheck="false" autocapitalize="off" autocomplete="off" aria-describedby="codeHelp"></textarea>  
+      <p id="codeHelp" class="text-[11px] muted mt-2">Paste one complete <code>function render(ctx, time, meta)</code>. Use <code>meta.motion</code> for keyframed properties and <code>meta.audio.bass</code>, <code>mid</code>, and <code>treble</code> for music-reactive visuals.</p>  
+      <button id="loadBtn" class="btn primary text-sm mt-3 w-full">Load Animation</button>  
+    </div>  
+    <div class="border-t border-zinc-800 pt-4">  
+      <div class="flex items-center justify-between gap-2 mb-2">  
+        <label for="motionJson" class="text-sm font-semibold">Motion Data (JSON)</label>  
+        <div class="flex items-center gap-2">  
+          <span id="motionSummary" class="text-[10px] muted mono"></span>  
+          <button id="motionResetBtn" type="button" class="btn secondary text-[11px] !py-1.5 !px-2.5">Reset Default</button>  
+        </div>  
+      </div>  
+      <textarea id="motionJson" spellcheck="false" autocapitalize="off" autocomplete="off" aria-describedby="motionHelp"></textarea>  
+      <p id="motionError" role="alert" class="hidden text-[11px] text-rose-400 font-mono mt-1.5"></p>  
+      <p id="motionHelp" class="text-[11px] muted mt-2">Scene-local keyframe tracks exposed inside <code>render(ctx, time, meta)</code> via <code>meta.motion.&lt;parameterName&gt;</code>. Supported easings: <code>linear</code>, <code>easeIn</code>, <code>easeOut</code>, <code>easeInOut</code>, <code>backOut</code>, <code>elasticOut</code>.</p>  
+    </div>  
+    <div class="border-t border-zinc-800 pt-4">  
+      <label for="narration" class="block text-sm font-semibold mb-2">Narration Script <span class="muted font-normal">(optional · offline Kokoro voice)</span></label>  
+      <textarea id="narration" rows="4" placeholder="Write the words to narrate…"></textarea>  
+      <div class="flex flex-wrap items-center gap-3 mt-2"><button id="ttsBtn" type="button" class="btn secondary text-xs">🔊 Preview Audio</button><span id="narrNote" class="text-[11px] text-zinc-500 mono"></span></div>  
+      <div id="ttsLoad" class="hidden mt-2 space-y-1"><div class="progress"><div id="ttsLoadBar"></div></div><p id="ttsLoadLabel" class="text-[11px] muted mono">Loading offline voice…</p></div>  
+    </div>  
+    <div class="border-t border-zinc-800 pt-4">  
+      <label for="audioFile" class="block text-sm font-semibold mb-2">Music Upload <span class="muted font-normal">(optional · MP3/WAV)</span></label>  
+      <div class="flex items-center gap-2"><input id="audioFile" type="file" accept=".mp3,.wav,audio/mpeg,audio/wav" class="text-xs muted w-full file:mr-3 file:rounded-md file:border-0 file:bg-zinc-700 file:px-3 file:py-2 file:text-xs file:font-semibold file:text-zinc-100"><button id="audioClear" type="button" class="btn secondary text-xs hidden">Remove</button></div>  
+      <p id="audioNote" class="text-[11px] text-zinc-500 mt-2">Music is analyzed for bass, mid and treble reactivity and mixed into the MP4 when supported.</p>  
+      <audio id="audioEl" class="hidden" preload="auto"></audio>  
+    </div>  
+  </section>  
+</main>  
+<div id="toast" role="status" aria-live="polite" class="hidden fixed left-1/2 -translate-x-1/2 bottom-6 z-50 max-w-[90vw] rounded-lg border border-zinc-600 bg-zinc-800 px-4 py-2 text-xs font-semibold text-white shadow-lg"></div>  
+<script type="text/plain" id="worker-source">  "use strict";
+const MotionEngine=(function(){
+const VERSION=1;
+const EASINGS={
+linear:function(t){return t;},
+easeIn:function(t){return ttt;},
+easeOut:function(t){const u=1-t;return 1-uuu;},
+easeInOut:function(t){return t<0.5?4ttt:1-Math.pow(-2t+2,3)/2;},
+backOut:function(t){const c1=1.70158,c3=c1+1,u=t-1;return 1+c3uuu+c1uu;},
+elasticOut:function(t){
+if(t===0||t===1)return t;
+const c4=(2Math.PI)/3;
+return Math.pow(2,-10t)Math.sin((t10-0.75)c4)+1;
+}
+};
+function registerEasing(name,fn){
+if(typeof name==="string"&&name&&typeof fn==="function")EASINGS[name]=fn;
+}
+function resolveEasing(name){
+return (typeof name==="string"&&EASINGS[name])?EASINGS[name]:EASINGS.linear;
+}
+function clamp01(t){return t<=0?0:(t>=1?1:t);}
+function isFiniteNum(v){return typeof v==="number"&&Number.isFinite(v);}
+function lerpNumber(a,b,t){return a+(b-a)t;}
+function lerpAngle(a,b,t){
+const diff=((b-a+540)%360+360)%360-180;
+return a+difft;
+}
+function lerpVec2(a,b,t){
+return{x:lerpNumber(a.x,b.x,t),y:lerpNumber(a.y,b.y,t)};
+}
+function lerpColor(a,b,t){
+return{
+r:Math.round(lerpNumber(a.r,b.r,t)),
+g:Math.round(lerpNumber(a.g,b.g,t)),
+b:Math.round(lerpNumber(a.b,b.b,t)),
+a:lerpNumber(a.a===undefined?1:a.a,b.a===undefined?1:b.a,t)
+};
+}
+function lerpDiscrete(a,b,t){return t>=1?b:a;}
+const INTERPOLATORS={
+number:{
+isValid:isFiniteNum,
+clone:function(v){return v;},
+lerp:lerpNumber
+},
+angle:{
+isValid:isFiniteNum,
+clone:function(v){return v;},
+lerp:lerpAngle
+},
+vec2:{
+isValid:function(v){return Boolean(v&&typeof v==="object"&&isFiniteNum(v.x)&&isFiniteNum(v.y));},
+clone:function(v){return{x:v.x,y:v.y};},
+lerp:lerpVec2
+},
+color:{
+isValid:function(v){
+return Boolean(
+v&&typeof v==="object"&&
+isFiniteNum(v.r)&&isFiniteNum(v.g)&&isFiniteNum(v.b)&&
+(v.a===undefined||isFiniteNum(v.a))
+);
+},
+clone:function(v){return{r:v.r,g:v.g,b:v.b,a:v.a===undefined?1:v.a};},
+lerp:lerpColor
+},
+discrete:{
+isValid:function(v){return typeof v==="boolean"||typeof v==="string"||isFiniteNum(v);},
+clone:function(v){return v;},
+lerp:lerpDiscrete
+}
+};
+function normalizeTrack(raw,idx){
+if(!raw||typeof raw!=="object")return null;
+const name=typeof raw.name==="string"?raw.name.trim():"";
+if(!name)return null;
+const type=typeof raw.type==="string"&&INTERPOLATORS[raw.type]?raw.type:"number";
+const codec=INTERPOLATORS[type];
+const id=typeof raw.id==="string"&&raw.id.trim()?raw.id.trim():("param-"+idx);
+const rawKfs=Array.isArray(raw.keyframes)?raw.keyframes:[];
+const validKfs=[];
+for(let i=0;i<rawKfs.length;i++){
+const kf=rawKfs[i];
+if(!kf||typeof kf!=="object")continue;
+if(!isFiniteNum(kf.time))continue;
+if(!codec.isValid(kf.value))continue;
+validKfs.push({
+id:typeof kf.id==="string"&&kf.id.trim()?kf.id.trim():(id+"-kf-"+i),
+time:kf.time,
+value:codec.clone(kf.value),
+easing:typeof kf.easing==="string"&&EASINGS[kf.easing]?kf.easing:"linear",
+_order:i
+});
+}
+validKfs.sort(function(a,b){return a.time!==b.time?a.time-b.time:a._order-b._order;});
+return{
+id:id,
+name:name,
+type:type,
+keyframes:validKfs.map(function(k){return{id:k.id,time:k.time,value:k.value,easing:k.easing};})
+};
+}
+function normalizeMotion(motion){
+if(!motion||typeof motion!=="object")return{version:VERSION,parameters:[]};
+const version=isFiniteNum(motion.version)?motion.version:VERSION;
+const rawParams=Array.isArray(motion.parameters)?motion.parameters:[];
+const parameters=[];
+const seenIds=Object.create(null);
+for(let i=0;i<rawParams.length;i++){
+const track=normalizeTrack(rawParams[i],i);
+if(!track)continue;
+if(seenIds[track.id])track.id=track.id+"-"+i;
+seenIds[track.id]=true;
+parameters.push(track);
+}
+return{version:version,parameters:parameters};
+}
+function evaluateTrack(track,t){
+const kfs=track.keyframes;
+const n=kfs.length;
+if(n===0)return undefined;
+const codec=INTERPOLATORS[track.type]||INTERPOLATORS.number;
+if(n===1||t<=kfs[0].time)return codec.clone(kfs[0].value);
+if(t>=kfs[n-1].time)return codec.clone(kfs[n-1].value);
+let lo=0,hi=n-1;
+while(lo+1<hi){
+const mid=(lo+hi)>>1;
+if(kfs[mid].time<=t)lo=mid;
+else hi=mid;
+}
+const k0=kfs[lo],k1=kfs[hi];
+const span=k1.time-k0.time;
+if(span<=0)return codec.clone(k1.value);
+const rawProgress=clamp01((t-k0.time)/span);
+const easedProgress=resolveEasing(k0.easing)(rawProgress);
+return codec.lerp(k0.value,k1.value,easedProgress);
+}
+function evaluate(input,localTime){
+const out={};
+const t=isFiniteNum(localTime)?localTime:0;
+let params=null;
+if(Array.isArray(input)){
+params=normalizeMotion({version:VERSION,parameters:input}).parameters;
+}else if(input&&typeof input==="object"&&Array.isArray(input.parameters)){
+params=input._normalized?input.parameters:normalizeMotion(input).parameters;
+}
+if(!params)return out;
+for(let i=0;i<params.length;i++){
+const track=params[i];
+if(!track||!track.name||!Array.isArray(track.keyframes)||track.keyframes.length===0)continue;
+const val=evaluateTrack(track,t);
+if(val!==undefined)out[track.name]=val;
+}
+return out;
+}
+function prepare(motion){
+const norm=normalizeMotion(motion);
+norm.normalized=true;
+return norm;
+}
+return{
+VERSION:VERSION,
+EASINGS:EASINGS,
+registerEasing:registerEasing,
+normalizeMotion:normalizeMotion,
+prepare:prepare,
+evaluate:evaluate
+};
+})();
+let pcv=null,pctx=null,ecv=null,ectx=null,scenes=[],duration=15,playing=false,startedAt=0,baseTime=0,timer=0,audio=null,audioPcm=null,narrPackets=null,cues=[],lastTime=0,renderFps=60,clockN=0,videoOn=false,bg=null,frameWaiters={},reqId=0,exportActive=false,vidLast=-1,layers={},shaderSettings={enabled:false,intensity:.55,speed:1,opacity:.85},shaderLayer=null,shaderErrorSent=false;
+const XFADE_HALF=.25,LW=1080,LH=1920,hasRaf=typeof requestAnimationFrame==="function";
+function post(type,extra){self.postMessage(Object.assign({type:type},extra||{}));}
+function schedule(f){return hasRaf?requestAnimationFrame(f):setTimeout(f,16);}
+function unschedule(id){if(hasRaf)cancelAnimationFrame(id);else clearTimeout(id);}
+function disableSelectedApis(){["fetch","XMLHttpRequest","WebSocket","EventSource","importScripts","indexedDB","caches","BroadcastChannel","Worker","SharedWorker","WebTransport"].forEach(function(k){try{Object.defineProperty(self,k,{value:undefined,writable:false,configurable:false});}catch(){try{self[k]=undefined;}catch(__){}}});}
+function validateSource(source){if(typeof source!=="string"||source.length>50000)throw Error("Generated code is empty or exceeds 50 KB.");if(!/^\sfunction\s+render\s\(\s*ctx\s*,\s*time\s*,\s*meta\s*\)/.test(source))throw Error("Expected function render(ctx, time, meta).");if(/\b(window|document|fetch|XMLHttpRequest|WebSocket|EventSource|setTimeout|setInterval|requestAnimationFrame|Worker|SharedWorker|importScripts|eval|globalThis|self|navigator|location|import|export|indexedDB|caches|BroadcastChannel|WebTransport)\b/i.test(source)||/\bnew\s+Function\b|\bFunction\s/.test(source))throw Error("Generated code contains a blocked API or keyword.");}
+function failedScene(n){return function(c,t,m){c.fillStyle="#18181b";c.fillRect(0,0,m.width,m.height);c.fillStyle="#f87171";c.font="700 56px sans-serif";c.textAlign="center";c.fillText("Scene "+n+" failed to compile",m.width/2,m.height/2);};}
+function compile(list){if(!Array.isArray(list)||!list.length)throw Error("No animation scenes to compile.");let start=0;const out=[];list.forEach(function(s,i){const dur=Math.max(.5,Math.min(60,Number(s&&s.duration)||1));validateSource(s.code);const fn=(new Function('"use strict"; return ('+s.code+');'))();if(typeof fn!=="function")throw Error("Animation render value is not a function.");out.push({start:start,end:start+dur,dur:dur,fn:fn,motion:MotionEngine.prepare(s&&s.motion),transition:["crossfade","wipe","slide","zoom","none"].indexOf(s.transition)>=0?s.transition:"crossfade",transitionDuration:Math.max(.1,Math.min(2,Number(s.transitionDuration)||.5))});start+=dur;});scenes=out;duration=start;post("ready",{duration:duration,sceneCount:scenes.length});renderAt(0);}
+const shaderVertexSource="attribute vec2 a_position; varying vec2 v_uv; void main(){v_uv=(a_position+1.0)0.5;gl_Position=vec4(a_position,0.0,1.0);}";
+const shaderFragmentSource="precision highp float; varying vec2 v_uv; uniform vec2 u_resolution; uniform float u_time; uniform float u_intensity; uniform float u_opacity; vec3 mod289(vec3 x){return x-floor(x(1.0/289.0))289.0;} vec4 mod289(vec4 x){return x-floor(x(1.0/289.0))289.0;} vec4 permute(vec4 x){return mod289(((x34.0)+1.0)x);} vec4 taylorInvSqrt(vec4 r){return 1.79284291400159-0.85373472095314r;} float snoise(vec3 v){const vec2 C=vec2(1.0/6.0,1.0/3.0);const vec4 D=vec4(0.0,0.5,1.0,2.0);vec3 i=floor(v+dot(v,C.yyy));vec3 x0=v-i+dot(i,C.xxx);vec3 g=step(x0.yzx,x0.xyz);vec3 l=1.0-g;vec3 i1=min(g.xyz,l.zxy);vec3 i2=max(g.xyz,l.zxy);vec3 x1=x0-i1+C.xxx;vec3 x2=x0-i2+C.yyy;vec3 x3=x0-D.yyy;i=mod289(i);vec4 p=permute(permute(permute(i.z+vec4(0.0,i1.z,i2.z,1.0))+i.y+vec4(0.0,i1.y,i2.y,1.0))+i.x+vec4(0.0,i1.x,i2.x,1.0));float n_=0.142857142857;vec3 ns=n_D.wyz-D.xzx;vec4 j=p-49.0floor(pns.zns.z);vec4 x_=floor(jns.z);vec4 y_=floor(j-7.0x_);vec4 x=x_ns.x+ns.yyyy;vec4 y=y_ns.x+ns.yyyy;vec4 h=1.0-abs(x)-abs(y);vec4 b0=vec4(x.xy,y.xy);vec4 b1=vec4(x.zw,y.zw);vec4 s0=floor(b0)2.0+1.0;vec4 s1=floor(b1)2.0+1.0;vec4 sh=-step(h,vec4(0.0));vec4 a0=b0.xzyw+s0.xzywsh.xxyy;vec4 a1=b1.xzyw+s1.xzywsh.zzww;vec3 p0=vec3(a0.xy,h.x);vec3 p1=vec3(a0.zw,h.y);vec3 p2=vec3(a1.xy,h.z);vec3 p3=vec3(a1.zw,h.w);vec4 norm=taylorInvSqrt(vec4(dot(p0,p0),dot(p1,p1),dot(p2,p2),dot(p3,p3)));p0=norm.x;p1=norm.y;p2=norm.z;p3*=norm.w;vec4 m=max(0.6-vec4(dot(x0,x0),dot(x1,x1),dot(x2,x2),dot(x3,x3)),0.0);m=mm;return 42.0dot(mm,vec4(dot(p0,x0),dot(p1,x1),dot(p2,x2),dot(p3,x3)));} void main(){vec2 uv=v_uv;vec2 p=(uv-0.5)vec2(u_resolution.x/u_resolution.y,1.0);float t=u_time0.22;float n=snoise(vec3(p2.7,t));float n2=snoise(vec3(p4.4+vec2(n0.25,-n0.2),t0.72+4.0));float flow=n0.55+n20.35;float bands=sin((p.x2.1+p.y1.7+flowu_intensity3.0)3.2+t1.4);float glow=smoothstep(-0.35,0.85,bands+flow1.2);vec3 deep=vec3(0.018,0.025,0.11);vec3 teal=vec3(0.02,0.68,0.72);vec3 violet=vec3(0.42,0.12,0.82);vec3 col=mix(deep,teal,glow0.52);col=mix(col,violet,smoothstep(0.15,0.9,flow+0.45)0.62);float edge=smoothstep(1.2,0.1,length(p));col=0.65+edge0.55;gl_FragColor=vec4(col,u_opacity);}";
+function initShaderLayer(cv){if(shaderLayer&&shaderLayer.canvas.width===cv.width&&shaderLayer.canvas.height===cv.height)return shaderLayer;shaderLayer=null;const canvas=new OffscreenCanvas(cv.width,cv.height);let gl=canvas.getContext("webgl",{alpha:true,antialias:false,premultipliedAlpha:false,preserveDrawingBuffer:true});if(!gl){if(!shaderErrorSent){shaderErrorSent=true;post("shaderError",{message:"WebGL is unavailable; liquid background disabled."});}return null;}function compileShader(type,source){const sh=gl.createShader(type);gl.shaderSource(sh,source);gl.compileShader(sh);if(!gl.getShaderParameter(sh,gl.COMPILE_STATUS))throw Error(gl.getShaderInfoLog(sh)||"GLSL shader compilation failed");return sh;}try{const program=gl.createProgram();gl.attachShader(program,compileShader(gl.VERTEX_SHADER,shaderVertexSource));gl.attachShader(program,compileShader(gl.FRAGMENT_SHADER,shaderFragmentSource));gl.linkProgram(program);if(!gl.getProgramParameter(program,gl.LINK_STATUS))throw Error(gl.getProgramInfoLog(program)||"WebGL program link failed");gl.useProgram(program);const buffer=gl.createBuffer();gl.bindBuffer(gl.ARRAY_BUFFER,buffer);gl.bufferData(gl.ARRAY_BUFFER,new Float32Array([-1,-1,1,-1,-1,1,1,1]),gl.STATIC_DRAW);const loc=gl.getAttribLocation(program,"a_position");gl.enableVertexAttribArray(loc);gl.vertexAttribPointer(loc,2,gl.FLOAT,false,0,0);shaderLayer={canvas:canvas,gl:gl,program:program,buffer:buffer,loc:loc};canvas.addEventListener("webglcontextlost",function(e){e.preventDefault();shaderLayer=null;shaderSettings.enabled=false;if(!shaderErrorSent){shaderErrorSent=true;post("shaderError",{message:"WebGL context was lost; liquid background disabled. Reload to retry."});}});return shaderLayer;}catch(err){if(!shaderErrorSent){shaderErrorSent=true;post("shaderError",{message:String(err&&err.message||err)});}return null;}}
+function renderShaderBackground(time,cv){if(!shaderSettings.enabled)return null;const layer=initShaderLayer(cv);if(!layer)return null;const gl=layer.gl;gl.viewport(0,0,cv.width,cv.height);gl.clearColor(0,0,0,0);gl.clear(gl.COLOR_BUFFER_BIT);gl.useProgram(layer.program);gl.uniform2f(gl.getUniformLocation(layer.program,"u_resolution"),cv.width,cv.height);gl.uniform1f(gl.getUniformLocation(layer.program,"u_time"),timeshaderSettings.speed);gl.uniform1f(gl.getUniformLocation(layer.program,"u_intensity"),shaderSettings.intensity);gl.uniform1f(gl.getUniformLocation(layer.program,"u_opacity"),shaderSettings.opacity);gl.drawArrays(gl.TRIANGLE_STRIP,0,4);return layer.canvas;}
+function audioAt(t){if(!audio)return{bass:0,mid:0,treble:0};const n=audio.length/3,f=Math.max(0,t60),i=Math.min(n-2,Math.floor(f)),k=Math.min(1,f-i),o=i3;function g(j){return audio[o+j](1-k)+audio[o+3+j]k;}return{bass:g(0),mid:g(1),treble:g(2)};}
+function cueAt(t){for(let i=0;i<cues.length;i++)if(t>=cues[i].start&&t<cues[i].end)return cues[i].text;return"";}
+function drawSubtitle(c,cv,text){const w=cv.width,h=cv.height,k=w/1080;c.save();c.setTransform(1,0,0,1,0,0);c.globalAlpha=1;c.globalCompositeOperation="source-over";c.font="800 "+Math.round(64k)+"px sans-serif";c.textAlign="center";c.textBaseline="middle";c.lineJoin="round";c.lineWidth=16k;c.strokeStyle="rgba(0,0,0,.85)";c.fillStyle="#fff";const lines=[],words=text.split(" ");let line="";words.forEach(function(wd){const t=line?line+" "+wd:wd;if(line&&c.measureText(t).width>w*.84){lines.push(line);line=wd;}else line=t;});lines.push(line);const y0=h*.84-(lines.length-1)38k;lines.forEach(function(l,n){c.strokeText(l,w/2,y0+n76k);c.fillText(l,w/2,y0+n76k);});c.restore();}
+function refresh(){if(!playing&&!exportActive&&scenes.length)renderAt(lastTime);}
+function sceneIndex(t){for(let i=0;i<scenes.length-1;i++)if(t<scenes[i].end)return i;return scenes.length-1;}
+function getLayer(cv,k){const key=k+":"+cv.width+"x"+cv.height;let L=layers[key];if(!L){const c=new OffscreenCanvas(cv.width,cv.height);L={c:c,x:c.getContext("2d",{alpha:true})};layers[key]=L;}return L;}
+function transitionAt(t){for(let i=0;i<scenes.length-1;i++){const aScene=scenes[i],bScene=scenes[i+1],type=aScene.transition||"crossfade";if(type==="none")continue;const d=Math.min(aScene.transitionDuration||.5,aScene.dur,bScene.dur),start=aScene.end-d/2,end=aScene.end+d/2;if(t>=start&&t<=end){const p=Math.max(0,Math.min(1,(t-start)/Math.max(.001,end-start)));return{i:i,p:pp(3-2p),type:type};}}return null;}
+function drawTransition(c,outCanvas,inCanvas,tr){const w=c.canvas.width,h=c.canvas.height,p=tr.p;c.save();c.setTransform(1,0,0,1,0,0);c.globalAlpha=1;c.globalCompositeOperation="source-over";if(tr.type==="crossfade"){c.drawImage(outCanvas,0,0);c.globalAlpha=p;c.drawImage(inCanvas,0,0);}else if(tr.type==="wipe"){c.drawImage(outCanvas,0,0);c.beginPath();c.rect(0,0,wp,h);c.clip();c.drawImage(inCanvas,0,0);}else if(tr.type==="slide"){c.save();c.translate(-wp,0);c.drawImage(outCanvas,0,0);c.restore();c.save();c.translate(w(1-p),0);c.drawImage(inCanvas,0,0);c.restore();}else if(tr.type==="zoom"){const so=1+.16p,si=1.16-.16p;c.save();c.translate(w/2,h/2);c.scale(so,so);c.translate(-w/2,-h/2);c.globalAlpha=1-p;c.drawImage(outCanvas,0,0);c.restore();c.save();c.translate(w/2,h/2);c.scale(si,si);c.translate(-w/2,-h/2);c.globalAlpha=p;c.drawImage(inCanvas,0,0);c.restore();}c.restore();}
+function drawVideoBg(c,cv){c.fillStyle="#000";c.fillRect(0,0,cv.width,cv.height);if(!bg)return;const bw=bg.width,bh=bg.height,k=Math.max(cv.width/bw,cv.height/bh),sw=cv.width/k,sh=cv.height/k;c.drawImage(bg,(bw-sw)/2,(bh-sh)/2,sw,sh,0,0,cv.width,cv.height);}
+function paintScene(c,cv,s,i,local,sub,tg){c.setTransform(1,0,0,1,0,0);c.globalAlpha=1;c.globalCompositeOperation="source-over";c.clearRect(0,0,cv.width,cv.height);if(videoOn)drawVideoBg(c,cv);const k=cv.width/LW;c.setTransform(k,0,0,k,0,0);let drawn=!sub;if(sub){const low=sub.toLowerCase(),orig=c.fillText;c.fillText=function(t){const q=String(t).trim().toLowerCase();if(q.length>1&&low.indexOf(q)>=0)drawn=true;return orig.apply(c,arguments);};}const evaluatedMotion=MotionEngine.evaluate(s.motion,local);c.save();try{s.fn(c,local,{width:LW,height:LH,duration:s.dur,fps:renderFps,scene:i,sceneCount:scenes.length,totalDuration:duration,audio:audioAt(tg),subtitle:sub,hasVideo:videoOn,motion:evaluatedMotion});}finally{c.restore();if(sub)delete c.fillText;}if(sub&&!drawn)drawSubtitle(c,cv,sub);}
+function renderFrame(time,cv,c){const sub=cueAt(time),tr=transitionAt(time),shader=renderShaderBackground(time,cv);c.setTransform(1,0,0,1,0,0);c.globalAlpha=1;c.globalCompositeOperation="source-over";c.clearRect(0,0,cv.width,cv.height);c.fillStyle="#000";c.fillRect(0,0,cv.width,cv.height);if(shader)c.drawImage(shader,0,0);if(tr){const A=scenes[tr.i],B=scenes[tr.i+1],la=getLayer(cv,0),lb=getLayer(cv,1);paintScene(la.x,la.c,A,tr.i,Math.max(0,Math.min(A.dur,time-A.start)),sub,time);paintScene(lb.x,lb.c,B,tr.i+1,Math.max(0,Math.min(B.dur,time-B.start)),sub,time);drawTransition(c,la.c,lb.c,tr);}else{const i=sceneIndex(time),scene=scenes[i],layer=getLayer(cv,2);paintScene(layer.x,layer.c,scene,i,Math.max(0,Math.min(scene.dur,time-scene.start)),sub,time);c.drawImage(layer.c,0,0);}}
+function renderAt(time){if(!pctx||!scenes.length)return;lastTime=time;try{renderFrame(time,pcv,pctx);}catch(err){stopPlayback();post("error",{message:String(err&&err.message||err)});throw err;}}
+function requestVideoFrame(t){return new Promise(function(resolve){const id=++reqId;frameWaiters[id]=resolve;post("needFrame",{id:id,time:t});setTimeout(function(){if(frameWaiters[id]){delete frameWaiters[id];resolve();}},4000);});}
+function stopPlayback(){playing=false;if(timer)unschedule(timer);timer=0;post("paused");}
+function tick(){if(!playing)return;const time=Math.min(duration,(performance.now()-startedAt)/1000+baseTime);try{renderAt(time);}catch(){return;}if((clockN++&1)===0||time>=duration)post("clock",{time:time});if(time>=duration){stopPlayback();return;}timer=schedule(tick);}
+function play(from){if(!scenes.length)return;if(typeof from==="number")baseTime=Math.max(0,Math.min(duration,from));startedAt=performance.now();playing=true;post("playing");tick();}
+function waitDequeue(enc){return new Promise(function(resolve){let t=0;const fin=function(){enc.removeEventListener("dequeue",fin);clearTimeout(t);resolve();};t=setTimeout(fin,30);enc.addEventListener("dequeue",fin);});}
+async function exportMp4(args){
+stopPlayback();
+const fast=args.quality==="fast",width=fast?720:1080,height=fast?1280:1920,rate=fast?30:60,bitrate=fast?3750000:15000000;
+const seconds=Math.max(1,Math.min(60,Number(args.duration)||duration));
+if(typeof VideoEncoder==="undefined"||typeof VideoFrame==="undefined"){post("fallback");return;}
+let lib;
+try{lib=await import("https://cdn.jsdelivr.net/npm/mp4-muxer@5.1.5/build/mp4-muxer.mjs");}
+catch(err){post("fallback",{reason:"MP4 muxer failed to load: "+String(err.message||err)});return;}
+const highConfig={codec:"avc1.640028",width:width,height:height,bitrate:bitrate,framerate:rate};
+const baselineConfig={codec:"avc1.42001E",width:width,height:height,bitrate:bitrate,framerate:rate};
+let videoSupport=await VideoEncoder.isConfigSupported(highConfig),videoConfig=highConfig;
+if(!videoSupport.supported){videoSupport=await VideoEncoder.isConfigSupported(baselineConfig);videoConfig=baselineConfig;}
+if(!videoSupport.supported){post("fallback",{reason:"Neither requested H.264 profile is supported."});return;}
+const videoPackets=[],audioPackets=[];
+let useAudio=false,narrMode=false,audioConfig={codec:"mp4a.40.2",sampleRate:44100,numberOfChannels:2,bitrate:128000},muxAudio={codec:"aac",numberOfChannels:2,sampleRate:44100};
+if(narrPackets&&narrPackets.packets&&narrPackets.packets.length&&typeof EncodedAudioChunk!=="undefined"){
+try{narrPackets.packets.forEach(function(p,idx){if(p.timestamp/1000000>=seconds)return;const meta=idx===0&&narrPackets.description?{decoderConfig:{codec:narrPackets.codec,sampleRate:narrPackets.sampleRate,numberOfChannels:narrPackets.channels,description:new Uint8Array(narrPackets.description)}}:undefined;audioPackets.push({chunk:new EncodedAudioChunk({type:p.type,timestamp:p.timestamp,duration:p.duration,data:p.data}),meta:meta,kind:"audio"});});narrMode=audioPackets.length>0;if(narrMode)muxAudio={codec:"aac",numberOfChannels:narrPackets.channels,sampleRate:narrPackets.sampleRate};}
+catch(err){audioPackets.length=0;narrMode=false;post("warn",{message:"Narration packets rejected; exporting without voice: "+String(err&&err.message||err)});}
+}
+if(!narrMode&&audioPcm&&audioPcm.left&&audioPcm.right&&audioPcm.left.length&&audioPcm.right.length&&typeof AudioEncoder!=="undefined"&&typeof AudioData!=="undefined"){
+try{const audioSupport=await AudioEncoder.isConfigSupported(audioConfig);useAudio=!!audioSupport.supported;if(audioSupport.config)audioConfig=audioSupport.config;}
+catch(err){useAudio=false;post("warn",{message:"AAC configuration unavailable; exporting silent MP4: "+String(err&&err.message||err)});}
+}
+let videoError=null,audioError=null;
+const videoEncoder=new VideoEncoder({output:function(chunk,meta){videoPackets.push({chunk:chunk,meta:meta,kind:"video"});},error:function(err){videoError=err;}});
+let audioEncoder=null;
+if(useAudio){
+try{audioEncoder=new AudioEncoder({output:function(chunk,meta){audioPackets.push({chunk:chunk,meta:meta,kind:"audio"});},error:function(err){audioError=err;}});audioEncoder.configure(audioConfig);}
+catch(err){useAudio=false;audioEncoder=null;post("warn",{message:"AAC encoder could not start; exporting silent MP4: "+String(err&&err.message||err)});}
+}
+const total=Math.round(secondsrate),step=1000000/rate;
+let audioCursor=0;
+const audioLength=useAudio?Math.min(audioPcm.left.length,audioPcm.right.length,Math.floor(seconds44100)):0;
+function disableAudio(reason){useAudio=false;audioPackets.length=0;if(audioEncoder){try{audioEncoder.close();}catch(){ }audioEncoder=null;}post("warn",{message:"AAC encoding failed; exporting silent MP4. "+(reason||"")});}
+function encodeAudioUntil(sampleLimit){
+if(!useAudio||!audioEncoder)return;
+if(audioError){disableAudio(String(audioError.message||audioError));return;}
+while(audioCursor<sampleLimit&&audioCursor<audioLength){
+const count=Math.min(1024,sampleLimit-audioCursor,audioLength-audioCursor),data=new Float32Array(count2);
+data.set(audioPcm.left.subarray(audioCursor,audioCursor+count),0);
+data.set(audioPcm.right.subarray(audioCursor,audioCursor+count),count);
+const chunk=new AudioData({format:"f32-planar",sampleRate:44100,numberOfFrames:count,numberOfChannels:2,timestamp:Math.round(audioCursor/441001000000),data:data});
+try{audioEncoder.encode(chunk);}finally{chunk.close();}
+audioCursor+=count;
+if(audioEncoder.encodeQueueSize>8)break;
+}
+}
+ecv=new OffscreenCanvas(width,height);ectx=ecv.getContext("2d",{alpha:false});renderFps=rate;
+try{
+exportActive=true;vidLast=-1;
+videoEncoder.configure(videoSupport.config||videoConfig);
+for(let i=0;i<total;i++){
+if(videoError)throw videoError;
+while(videoEncoder.encodeQueueSize>4){await waitDequeue(videoEncoder);if(videoError)throw videoError;}
+const time=i/rate;
+if(videoOn){const vt=Math.floor(time30)/30;if(vt!==vidLast){vidLast=vt;await requestVideoFrame(vt);}}
+renderFrame(time,ecv,ectx);
+const frame=new VideoFrame(ecv,{timestamp:Math.round(istep),duration:Math.round(step)});
+try{videoEncoder.encode(frame,{keyFrame:i===0||i%(rate*2)===0});}finally{frame.close();}
+if(useAudio){
+try{const endSample=Math.min(audioLength,Math.floor((i+1)*44100/rate));encodeAudioUntil(endSample);if(useAudio&&audioEncoder&&audioEncoder.encodeQueueSize>8)await audioEncoder.flush();if(audioError)throw audioError;}
+catch(err){disableAudio(String(err&&err.message||err));}
+}
+if(i%6===0||i===total-1){post("progress",{value:(i+1)/total,frame:i+1,total:total});await new Promise(function(resolve){setTimeout(resolve,0);});}
+}
+await videoEncoder.flush();
+if(videoError)throw videoError;
+if(useAudio&&audioEncoder){
+try{encodeAudioUntil(audioLength);if(audioError)throw audioError;await audioEncoder.flush();if(audioError)throw audioError;}
+catch(err){disableAudio(String(err&&err.message||err));}
+}
+function createMuxedOutput(includeAudio){const options={target:new lib.ArrayBufferTarget(),fastStart:"in-memory",video:{codec:"avc",width:width,height:height,frameRate:rate}};if(includeAudio)options.audio=muxAudio;const muxer=new lib.Muxer(options),packets=videoPackets.concat(includeAudio?audioPackets:[]);packets.sort(function(a,b){return a.chunk.timestamp-b.chunk.timestamp||(a.kind==="video"?-1:1);});for(let i=0;i<packets.length;i++){const p=packets[i];if(p.kind==="video")muxer.addVideoChunk(p.chunk,p.meta);else muxer.addAudioChunk(p.chunk,p.meta);}muxer.finalize();return options.target.buffer;}
+let outputBuffer=null,hasAudio=!!((useAudio||narrMode)&&audioPackets.length);
+try{outputBuffer=createMuxedOutput(hasAudio);}
+catch(err){if(!hasAudio)throw err;post("warn",{message:"AAC muxing failed; rebuilding a silent MP4: "+String(err&&err.message||err)});hasAudio=false;outputBuffer=createMuxedOutput(false);}
+post("file",{blob:new Blob([outputBuffer],{type:"video/mp4"}),hasAudio:hasAudio});
+}catch(err){post("error",{message:String(err&&err.message||err)});}
+finally{exportActive=false;renderFps=60;layers={};ecv=null;ectx=null;try{videoEncoder.close();}catch(){ }if(audioEncoder){try{audioEncoder.close();}catch(){ }}}
+}
+self.onmessage=async function(event){const msg=event.data||{};try{if(msg.type==="init"){pcv=msg.preview;pctx=pcv.getContext("2d",{alpha:false});disableSelectedApis();compile(msg.scenes);}else if(msg.type==="audio"){audio=msg.data||null;refresh();}else if(msg.type==="audioPcm"){audioPcm=msg.data||null;}else if(msg.type==="narrPackets"){narrPackets=msg.data||null;}else if(msg.type==="shaderSettings"){shaderSettings=Object.assign({},shaderSettings,msg.settings||{});refresh();}else if(msg.type==="video"){videoOn=!!msg.enabled;if(!videoOn&&bg){try{bg.close();}catch(){}bg=null;}refresh();}else if(msg.type==="videoFrame"){if(msg.bitmap){if(bg){try{bg.close();}catch(){}}bg=msg.bitmap;}const w=frameWaiters[msg.id];if(w){delete frameWaiters[msg.id];w();}else refresh();}else if(msg.type==="narration"){cues=Array.isArray(msg.cues)?msg.cues:[];refresh();}else if(msg.type==="motion"){const idx=Number(msg.sceneIndex);if(Number.isInteger(idx)&&scenes[idx]){scenes[idx].motion=MotionEngine.prepare(msg.motion);refresh();}}else if(msg.type==="compile"){stopPlayback();compile(msg.scenes);}else if(msg.type==="play")play(msg.time);else if(msg.type==="pause")stopPlayback();else if(msg.type==="seek"){stopPlayback();renderAt(Math.max(0,Math.min(duration,Number(msg.time)||0)));}else if(msg.type==="export")await exportMp4(msg);}catch(err){post("error",{message:String(err&&err.message||err)});}};
+
+</script>  
+<script type="text/plain" id="tts-worker-source">  "use strict";
+let tts=null,loading=null,files={},deviceUsed="wasm";
+function post(type,extra,tr){self.postMessage(Object.assign({type:type},extra||{}),tr||[]);}
+function onProgress(p){if(!p)return;if(p.status==="progress"&&p.total){files[p.file]={l:p.loaded||0,t:p.total};let l=0,t=0;for(const k in files){l+=files[k].l;t+=files[k].t;}post("loading",{pct:t?Math.min(1,l/t):0,loaded:l,total:t,label:"Preparing saved voice model…"});}else if(p.status==="initiate"){post("loading",{pct:null,label:"Checking "+String(p.file||"voice model").split("/").pop()+"…"});}}
+async function installPersistentModelCache(){
+if(!self.caches||!self.fetch)return false;
+const cache=await self.caches.open("scriptdraw-kokoro-assets-v1");
+if(self.__scriptdrawCachedFetch)return true;
+const networkFetch=self.fetch.bind(self),inflight=new Map();
+self.fetch=async function(input,init){
+const request=new Request(input,init);
+const url=new URL(request.url);
+const isModelAsset=request.method==="GET"&&!request.headers.has("range")&&
+(url.hostname==="huggingface.co"||url.hostname.endsWith(".huggingface.co")||
+url.hostname==="cdn.jsdelivr.net"||url.hostname==="esm.sh");
+if(!isModelAsset)return networkFetch(request);
+try{
+const hit=await cache.match(request);
+if(hit){post("cache",{message:"Using saved Kokoro model files."});return hit;}
+}catch(_){}
+let pending=inflight.get(request.url);
+if(!pending){
+pending=(async function(){
+const response=await networkFetch(request);
+if(response&&response.ok&&response.status===200&&response.type!=="opaque"){
+try{await cache.put(request,response.clone());}catch(err){post("cacheWarning",{message:"Browser storage could not save a model file: "+String(err&&err.message||err)});}
+}
+return response;
+})().finally(function(){inflight.delete(request.url);});
+inflight.set(request.url,pending);
+}
+return (await pending).clone();
+};
+self.__scriptdrawCachedFetch=true;
+return true;
+}
+function loadModel(){
+if(tts)return Promise.resolve(tts);
+if(!loading)loading=(async function(){
+const cacheReady=await installPersistentModelCache();
+post("status",{message:cacheReady?"Checking saved Kokoro model files…":"Loading Kokoro model (persistent cache unavailable)…"});
+const mod=await import("https://esm.sh/kokoro-js@1.2.1?bundle"),
+K=mod.KokoroTTS,id="onnx-community/Kokoro-82M-v1.0-ONNX";
+const model=await K.from_pretrained(id,{device:"wasm",dtype:"q8",progress_callback:onProgress});
+deviceUsed="wasm";tts=model;post("modelReady",{device:deviceUsed,cache:cacheReady});return model;
+})().catch(function(e){loading=null;throw e;});
+return loading;
+}
+function splitSentences(t){const parts=String(t).match(/[^.!?…]+[.!?…]["')]\s*/g)||[String(t)],out=[];parts.forEach(function(p){p=p.trim();while(p.length>300){let k=p.lastIndexOf(",",300);if(k<80)k=p.lastIndexOf(" ",300);if(k<1)k=300;out.push(p.slice(0,k+1).trim());p=p.slice(k+1).trim();}if(p)out.push(p);});return out;}
+async function synth(model,sents,voice){const parts=[],segs=[];let total=0,rate=24000;for(let k=0;k<sents.length;k++){post("status",{message:"Generating speech… "+(k+1)+"/"+sents.length});const out=await model.generate(sents[k],{voice:voice}),pcm=out&&(out.audio||out.data);if(!pcm||!pcm.length)continue;rate=out.sampling_rate||24000;segs.push({text:sents[k],start:total/rate,end:(total+pcm.length)/rate});parts.push(pcm);total+=pcm.length;if(k<sents.length-1){const gap=Math.round(rate*.08);parts.push(new Float32Array(gap));total+=gap;}}if(!total)throw Error("The voice model returned no audio.");const pcm=new Float32Array(total);let o=0;parts.forEach(function(p){pcm.set(p,o);o+=p.length;});return{pcm:pcm,rate:rate,segments:segs};}
+async function encodeAac(pcm,rate){if(typeof AudioEncoder==="undefined"||typeof AudioData==="undefined")return null;const cfg={codec:"mp4a.40.2",sampleRate:rate,numberOfChannels:1,bitrate:64000},sup=await AudioEncoder.isConfigSupported(cfg);if(!sup.supported)return null;const out=[];let desc=null,err=null;const enc=new AudioEncoder({output:function(chunk,meta){const b=new Uint8Array(chunk.byteLength);chunk.copyTo(b);if(!desc&&meta&&meta.decoderConfig&&meta.decoderConfig.description){const d=meta.decoderConfig.description;desc=(d instanceof ArrayBuffer?new Uint8Array(d.slice(0)):new Uint8Array(d.buffer.slice(d.byteOffset,d.byteOffset+d.byteLength))).buffer;}out.push({type:chunk.type,timestamp:chunk.timestamp,duration:chunk.duration||0,data:b.buffer});},error:function(e){err=e;}});enc.configure(sup.config||cfg);for(let i=0;i<pcm.length;i+=1024){const n=Math.min(1024,pcm.length-i),d=new AudioData({format:"f32-planar",sampleRate:rate,numberOfFrames:n,numberOfChannels:1,timestamp:Math.round(i/rate*1000000),data:pcm.slice(i,i+n)});try{enc.encode(d);}finally{d.close();}if(enc.encodeQueueSize>8)await new Promise(function(r){setTimeout(r,4);});if(err)throw err;}await enc.flush();enc.close();if(err)throw err;if(!out.length||!desc)return null;return{packets:out,description:desc,codec:"mp4a.40.2"};}
+async function generate(id,text,voice){post("status",{message:"Loading voice model…"});const model=await loadModel(),sents=splitSentences(text),res=await synth(model,sents,voice);let aac=null;try{aac=await encodeAac(res.pcm,res.rate);}catch(err){post("note",{message:"AAC encoding unavailable, MP4 will use the PCM path: "+String(err&&err.message||err)});}const tr=[res.pcm.buffer];if(aac){aac.packets.forEach(function(p){tr.push(p.data);});tr.push(aac.description);}post("done",{id:id,pcm:res.pcm,rate:res.rate,segments:res.segments,packets:aac?aac.packets:null,description:aac?aac.description:null,codec:aac?aac.codec:null,channels:1},tr);}
+self.onmessage=async function(e){const m=e.data||{};if(m.type==="generate"){try{await generate(m.id,m.text,m.voice||"af_heart");}catch(err){post("error",{id:m.id,message:String(err&&err.message||err)});}}};
+
+</script>  
+<script>  
+(function(){  
+"use strict";  
+const $=function(id){return document.getElementById(id);};  
+const DEFAULT_DURATION=15,AUDIO_FPS=60,AUDIO_SECONDS=60.5;  
+const PREVIEW_W=matchMedia("(pointer:coarse)").matches?405:540,PREVIEW_H=PREVIEW_W*16/9;  
+const audioEl=$("audioEl");  
+let canvas=$("previewCanvas"),previewMoved=false,worker=null,workerUrl=null,ready=false,playing=false,currentTime=0,duration=DEFAULT_DURATION,watchdog=null,exporting=false,scenes=[],activeSceneIndex=0,audioData=null,audioPcm=null,audioUrl=null;  
+let narrating=false,ttsOn=false,ttsId=0,ttsWorker=null,ttsUrl=null,ttsJob=null,ttsReqId=0,ttsBusy=false,ttsResult=null,ttsCtx=null,ttsSource=null,toastTimer=0;  
+const workerSource=$("worker-source").textContent;  
+const fallbackCode="function render(ctx, time, meta) {\n  const w = meta.width, h = meta.height;\n  const horizon = h * 0.56;\n\n  const sky = ctx.createLinearGradient(0, 0, 0, horizon);\n  sky.addColorStop(0, \"#09041e\");\n  sky.addColorStop(0.55, \"#2a0845\");\n  sky.addColorStop(1, \"#ff2a85\");\n  ctx.fillStyle = sky;\n  ctx.fillRect(0, 0, w, horizon);\n  ctx.fillStyle = \"#0b051d\";\n  ctx.fillRect(0, horizon, w, h - horizon);\n\n  const sunY = h * 0.43;\n  const sunRadius = 245 + meta.audio.bass * 45;\n  ctx.save();\n  ctx.shadowColor = \"#ff7b00\";\n  ctx.shadowBlur = 55 + meta.audio.mid * 70;\n  const sun = ctx.createLinearGradient(0, sunY - sunRadius, 0, sunY + sunRadius);\n  sun.addColorStop(0, \"#fff066\");\n  sun.addColorStop(0.5, \"#ff5e00\");\n  sun.addColorStop(1, \"#ff007f\");\n  ctx.fillStyle = sun;\n  ctx.beginPath();\n  ctx.arc(w / 2, sunY, sunRadius, 0, Math.PI * 2);\n  ctx.fill();\n  ctx.restore();\n\n  ctx.fillStyle = \"#1c0636\";\n  for (let i = 0; i < 6; i++) {\n    ctx.fillRect(w / 2 - sunRadius - 10, sunY + 35 + i * 28, (sunRadius + 10) * 2, 4 + i * 2.2);\n  }\n\n  ctx.save();\n  ctx.strokeStyle = \"rgba(0,245,255,.72)\";\n  ctx.lineWidth = 3 + meta.audio.treble * 5;\n  ctx.beginPath();\n  for (let col = -14; col <= 14; col++) {\n    ctx.moveTo(w / 2 + col * 42, horizon);\n    ctx.lineTo(w / 2 + col * 220, h);\n  }\n  const scroll = (time * 1.4) % 1;\n  for (let row = 0; row < 14; row++) {\n    const n = Math.pow((row + scroll) / 14, 1.75);\n    const y = horizon + n * (h - horizon);\n    ctx.moveTo(0, y);\n    ctx.lineTo(w, y);\n  }\n  ctx.stroke();\n  ctx.restore();\n\n  const tx = meta.motion && meta.motion.titleX !== undefined\n    ? meta.motion.titleX\n    : w / 2;\n  ctx.save();\n  ctx.font = \"900 76px sans-serif\";\n  ctx.textAlign = \"center\";\n  ctx.textBaseline = \"middle\";\n  ctx.shadowColor = \"#00f5ff\";\n  ctx.shadowBlur = 24;\n  ctx.fillStyle = \"#fff\";\n  ctx.fillText(\"SYNTHWAVE 1984\", tx, h * 0.22);\n  ctx.restore();\n}";  function createDefaultMotion(){
+return{
+version:1,
+parameters:[
+{
+id:"title-position-x",
+name:"titleX",
+type:"number",
+keyframes:[
+{
+id:"title-kf-1",
+time:0,
+value:0,
+easing:"easeInOut"
+},
+{
+id:"title-kf-2",
+time:5,
+value:1080,
+easing:"easeInOut"
+}
+]
+}
+]
+};
+}
+const VALID_MOTION_TYPES=["number","angle","vec2","color","discrete"];
+const VALID_MOTION_EASINGS=["linear","easeIn","easeOut","easeInOut","backOut","elasticOut"];
+function isFiniteNum(v){return typeof v==="number"&&Number.isFinite(v);}
+function isValidMotionValue(type,val){
+if(type==="number"||type==="angle")return isFiniteNum(val);
+if(type==="vec2")return Boolean(val&&typeof val==="object"&&!Array.isArray(val)&&isFiniteNum(val.x)&&isFiniteNum(val.y));
+if(type==="color")return Boolean(val&&typeof val==="object"&&!Array.isArray(val)&&isFiniteNum(val.r)&&isFiniteNum(val.g)&&isFiniteNum(val.b)&&(val.a===undefined||isFiniteNum(val.a)));
+if(type==="discrete")return typeof val==="boolean"||typeof val==="string"||isFiniteNum(val);
+return false;
+}
+function validateMotionJson(raw){
+const text=String(raw==null?"":raw).trim();
+if(!text)return{version:1,parameters:[]};
+let parsed;
+try{
+parsed=JSON.parse(text);
+}catch(err){
+throw Error("Invalid JSON syntax: "+String(err&&err.message||err));
+}
+if(!parsed||typeof parsed!=="object"||Array.isArray(parsed)){
+throw Error("Motion data must be a JSON object with version and parameters.");
+}
+if(!isFiniteNum(parsed.version)||parsed.version<1){
+throw Error("Motion data requires a numeric 'version' >= 1.");
+}
+if(!Array.isArray(parsed.parameters)){
+throw Error("Motion data requires a 'parameters' array.");
+}
+const seenParamIds=Object.create(null);
+const seenParamNames=Object.create(null);
+parsed.parameters.forEach(function(param,pIdx){
+if(!param||typeof param!=="object"||Array.isArray(param)){
+throw Error("Parameter #"+(pIdx+1)+" must be an object.");
+}
+if(typeof param.id!=="string"||!param.id.trim()){
+throw Error("Parameter #"+(pIdx+1)+" requires a non-empty string 'id'.");
+}
+if(seenParamIds[param.id]){
+throw Error("Duplicate parameter id: '"+param.id+"'.");
+}
+seenParamIds[param.id]=true;
+if(typeof param.name!=="string"||!param.name.trim()){
+throw Error("Parameter '"+param.id+"' requires a non-empty string 'name'.");
+}
+if(seenParamNames[param.name]){
+throw Error("Duplicate parameter name: '"+param.name+"'.");
+}
+seenParamNames[param.name]=true;
+const type=param.type===undefined?"number":param.type;
+if(VALID_MOTION_TYPES.indexOf(type)<0){
+throw Error("Parameter '"+param.name+"' has unsupported type '"+String(type)+"'.");
+}
+if(!Array.isArray(param.keyframes)){
+throw Error("Parameter '"+param.name+"' requires a 'keyframes' array.");
+}
+const seenKfIds=Object.create(null);
+param.keyframes.forEach(function(kf,kIdx){
+if(!kf||typeof kf!=="object"||Array.isArray(kf)){
+throw Error("Keyframe #"+(kIdx+1)+" in '"+param.name+"' must be an object.");
+}
+if(typeof kf.id!=="string"||!kf.id.trim()){
+throw Error("Keyframe #"+(kIdx+1)+" in '"+param.name+"' requires a non-empty string 'id'.");
+}
+if(seenKfIds[kf.id]){
+throw Error("Duplicate keyframe id '"+kf.id+"' in '"+param.name+"'.");
+}
+seenKfIds[kf.id]=true;
+if(!isFiniteNum(kf.time)){
+throw Error("Keyframe '"+kf.id+"' in '"+param.name+"' requires a finite numeric 'time'.");
+}
+if(!isValidMotionValue(type,kf.value)){
+throw Error("Keyframe '"+kf.id+"' in '"+param.name+"' has an invalid value for type '"+type+"'.");
+}
+if(kf.easing!==undefined&&VALID_MOTION_EASINGS.indexOf(kf.easing)<0){
+throw Error("Keyframe '"+kf.id+"' in '"+param.name+"' has unsupported easing '"+String(kf.easing)+"'.");
+}
+});
+});
+return parsed;
+}
+function setMotionError(message){
+const el=$("motionError"),box=$("motionJson");
+if(message){
+el.textContent=message;
+el.classList.remove("hidden");
+box.classList.add("invalid");
+}else{
+el.textContent="";
+el.classList.add("hidden");
+box.classList.remove("invalid");
+}
+}
+function motionSummaryText(motion){
+const params=motion&&Array.isArray(motion.parameters)?motion.parameters:[];
+const kfCount=params.reduce(function(sum,p){return sum+(Array.isArray(p.keyframes)?p.keyframes.length:0);},0);
+return params.length+" track(s) · "+kfCount+" keyframe(s)";
+}
+function syncMotionFromEditor(pushToWorker){
+const s=scenes[activeSceneIndex];
+if(!s)return true;
+const raw=$("motionJson").value;
+s.motionText=raw;
+try{
+const validated=validateMotionJson(raw);
+s.motion=validated;
+s.motionValid=true;
+setMotionError("");
+$("motionSummary").textContent=motionSummaryText(validated);
+if(pushToWorker&&worker&&ready){
+worker.postMessage({type:"motion",sceneIndex:activeSceneIndex,motion:s.motion});
+}
+return true;
+}catch(err){
+s.motionValid=false;
+setMotionError(String(err&&err.message||err));
+$("motionSummary").textContent="Invalid JSON (keeping last valid state)";
+return false;
+}
+}
+
+function takePreviewCanvas(){
+const c=$("previewCanvas");
+if(previewMoved){
+const n=document.createElement("canvas");
+n.id="previewCanvas";n.className=c.className;n.width=PREVIEW_W;n.height=PREVIEW_H;
+c.replaceWith(n);canvas=n;
+}else{c.width=PREVIEW_W;c.height=PREVIEW_H;}
+previewMoved=true;
+return canvas.transferControlToOffscreen();
+}
+function log(message){
+const line=document.createElement("div");line.textContent="› "+message;
+$("logBox").appendChild(line);$("logBox").scrollTop=$("logBox").scrollHeight;
+}
+function toast(message){
+const t=$("toast");t.textContent=message;t.classList.remove("hidden");
+clearTimeout(toastTimer);toastTimer=setTimeout(function(){t.classList.add("hidden");},4200);
+}
+function setStatus(message,color){
+$("status").textContent=message;
+$("status").className="text-xs font-mono "+(color||"text-zinc-400");
+}
+function setWatchdog(ms,message){
+clearTimeout(watchdog);watchdog=setTimeout(function(){
+if(worker){log(message);terminateWorker();setStatus(message,"text-rose-400");}
+},ms);
+}
+function clearWatchdog(){clearTimeout(watchdog);watchdog=null;}
+function terminateWorker(){
+clearWatchdog();if(worker){worker.terminate();worker=null;}
+if(workerUrl){URL.revokeObjectURL(workerUrl);workerUrl=null;}
+ready=false;playing=false;exporting=false;
+$("playBtn").disabled=$("scrubber").disabled=$("exportBtn").disabled=true;
+$("playBtn").textContent="▶ Play";
+}
+function finishExportUI(){
+exporting=false;clearWatchdog();$("exportBtn").disabled=!ready;
+$("exportBtn").textContent="Export MP4";$("progressWrap").classList.add("hidden");
+}
+function downloadBlob(blob,name){
+const url=URL.createObjectURL(blob),a=document.createElement("a");
+a.href=url;a.download=name;a.click();setTimeout(function(){URL.revokeObjectURL(url);},30000);
+}
+function validateManualCode(raw){
+const code=String(raw||"").trim();
+if(!code.startsWith("function render(ctx, time, meta)")){
+throw Error("Code must start exactly with: function render(ctx, time, meta)");
+}
+if(code.length>50000)throw Error("Animation code exceeds 50 KB.");
+return code;
+}
+function saveActiveScene(){
+if(!scenes.length||activeSceneIndex<0)return;
+const s=scenes[activeSceneIndex];
+s.code=$("manualCode").value;
+s.duration=Math.max(.5,Math.min(60,Number($("sceneDuration").value)||5));
+s.transition=$("sceneTransition").value;
+s.transitionDuration=Number($("transitionDuration").value)||.5;
+s.motionText=$("motionJson").value;
+try{
+s.motion=validateMotionJson(s.motionText);
+s.motionValid=true;
+}catch(_){
+s.motionValid=false;
+}
+}
+function renderSceneList(){const host=$("sceneList");host.textContent="";scenes.forEach(function(scene,i){const row=document.createElement("div");row.className="scene-row"+(i===activeSceneIndex?" active":"");const select=document.createElement("button");select.type="button";select.className="secondary rounded-md font-semibold";select.textContent=(i+1)+". "+(scene.name||"Scene "+(i+1));select.style.flex="1";select.style.textAlign="left";select.addEventListener("click",function(){saveActiveScene();activeSceneIndex=i;loadSceneIntoEditor();});row.appendChild(select);const up=document.createElement("button");up.type="button";up.className="secondary rounded-md";up.textContent="↑";up.disabled=i===0;up.title="Move scene up";up.addEventListener("click",function(){saveActiveScene();const x=scenes.splice(i,1)[0];scenes.splice(i-1,0,x);activeSceneIndex=i-1;loadSceneIntoEditor();});row.appendChild(up);const down=document.createElement("button");down.type="button";down.className="secondary rounded-md";down.textContent="↓";down.disabled=i===scenes.length-1;down.title="Move scene down";down.addEventListener("click",function(){saveActiveScene();const x=scenes.splice(i,1)[0];scenes.splice(i+1,0,x);activeSceneIndex=i+1;loadSceneIntoEditor();});row.appendChild(down);const del=document.createElement("button");del.type="button";del.className="secondary rounded-md";del.textContent="×";del.title="Delete scene";del.disabled=scenes.length===1;del.addEventListener("click",function(){saveActiveScene();scenes.splice(i,1);activeSceneIndex=Math.max(0,Math.min(activeSceneIndex,scenes.length-1));loadSceneIntoEditor();});row.appendChild(del);host.appendChild(row);});}
+function loadSceneIntoEditor(){
+const s=scenes[activeSceneIndex];
+if(!s)return;
+if(!s.motion)s.motion=createDefaultMotion();
+if(typeof s.motionText!=="string")s.motionText=JSON.stringify(s.motion,null,2);
+$("manualCode").value=s.code;
+$("sceneDuration").value=String(s.duration);
+$("sceneTransition").value=s.transition||"crossfade";
+$("transitionDuration").value=String(s.transitionDuration||.5);
+$("transitionDurationLabel").textContent=(Number($("transitionDuration").value)||.5).toFixed(1)+"s";
+$("motionJson").value=s.motionText;
+syncMotionFromEditor(false);
+$("codeSummary").textContent=codeSummary();
+renderSceneList();
+}
+function addScene(){
+saveActiveScene();
+const defMotion=createDefaultMotion();
+scenes.push({
+name:"Scene "+(scenes.length+1),
+duration:5,
+code:fallbackCode,
+motion:defMotion,
+motionText:JSON.stringify(defMotion,null,2),
+motionValid:true,
+transition:"crossfade",
+transitionDuration:.5,
+status:"done"
+});
+activeSceneIndex=scenes.length-1;
+loadSceneIntoEditor();
+toast("Scene added. Edit its renderer and motion data, then load the animation.");
+}
+function loadAnimation(){
+if(exporting)return;
+try{
+saveActiveScene();
+scenes.forEach(function(scene,idx){
+scene.code=validateManualCode(scene.code);
+if(typeof scene.motionText==="string"){
+try{
+scene.motion=validateMotionJson(scene.motionText);
+scene.motionValid=true;
+}catch(err){
+throw Error("Scene "+(idx+1)+" motion data error: "+String(err&&err.message||err));
+}
+}else if(!scene.motion){
+scene.motion={version:1,parameters:[]};
+}
+});
+setMotionError("");
+duration=scenes.reduce(function(sum,scene){return sum+scene.duration;},0);
+if(duration>60)throw Error("Total project duration cannot exceed 60 seconds.");
+$("loadBtn").disabled=true;
+setStatus("Compiling animation…","text-violet-400");
+log("Validating manual render function and motion data in the Worker.");
+startWorker();
+}catch(err){
+setStatus("Code/Motion rejected","text-rose-400");log("Load: "+String(err&&err.message||err));
+toast(String(err&&err.message||err));
+}finally{
+$("loadBtn").disabled=false;
+}
+}
+function startWorker(){
+ready=false;playing=false;duration=scenes.reduce(function(sum,scene){return sum+scene.duration;},0);
+$("playBtn").disabled=$("scrubber").disabled=$("exportBtn").disabled=true;
+$("playBtn").textContent="▶ Play";$("scrubber").max=String(duration);
+currentTime=0;$("scrubber").value="0";$("timeLabel").textContent="0.00s";
+const payload=scenes.map(function(s){
+return{
+code:s.code,
+duration:s.duration,
+motion:s.motion||{version:1,parameters:[]},
+transition:s.transition,
+transitionDuration:s.transitionDuration
+};
+});
+if(worker){
+worker.postMessage({type:"compile",scenes:payload});
+setWatchdog(10000,"Compilation timed out; Worker terminated.");
+}else{
+workerUrl=URL.createObjectURL(new Blob([workerSource],{type:"text/javascript"}));
+worker=new Worker(workerUrl);worker.onmessage=handleWorkerMessage;
+worker.onerror=function(e){
+log("Worker error: "+e.message);terminateWorker();
+setStatus("Worker crashed; reload the page to restart","text-rose-400");
+};
+const off=takePreviewCanvas();
+worker.postMessage({type:"init",scenes:payload,preview:off},[off]);
+setWatchdog(10000,"Worker initialization timed out; terminated.");
+}
+sendAudio();sendNarration();sendShaderSettings();
+$("codeSummary").textContent=codeSummary();
+}
+function codeSummary(){
+const code=$("manualCode").value;
+return code.length.toLocaleString()+" characters · one render(ctx, time, meta) function";
+}
+function handleWorkerMessage(event){
+const msg=event.data||{};
+if(msg.type==="ready"){
+clearWatchdog();ready=true;duration=Number(msg.duration)||duration;$("scrubber").max=String(duration);setStatus("Engine ready · "+(msg.sceneCount||1)+" scene(s)","text-emerald-400");
+$("playBtn").disabled=$("scrubber").disabled=$("exportBtn").disabled=false;
+log("Manual animation compiled in Worker ("+(msg.sceneCount||1)+" scene(s)).");setTimeUI(0);
+}else if(msg.type==="warn"){
+log("Worker: "+msg.message);
+}else if(msg.type==="clock"){
+setTimeUI(msg.time);
+if(playing&&audioUrl&&!audioEl.paused&&Math.abs(audioEl.currentTime-msg.time)>.25)audioEl.currentTime=msg.time;
+if(playing)setWatchdog(10000,"Worker stopped responding; terminated.");
+}else if(msg.type==="playing"){
+playing=true;$("playBtn").textContent="Ⅱ Pause";
+setWatchdog(10000,"Worker stopped responding; terminated.");
+}else if(msg.type==="paused"){
+playing=false;$("playBtn").textContent="▶ Play";stopMedia();
+if(!exporting)clearWatchdog();
+}else if(msg.type==="shaderError"){
+log("Shader: "+msg.message);toast(msg.message);
+}else if(msg.type==="error"){
+clearWatchdog();log("Worker: "+msg.message);setStatus("Compile/render error: "+msg.message,"text-rose-400");
+if(exporting)finishExportUI();
+}else if(msg.type==="progress"){
+setWatchdog(20000,"Export worker timed out; terminated.");
+$("progressBar").style.width=(msg.value*100).toFixed(1)+"%";
+$("progressLabel").textContent="Encoding frame "+msg.frame+" / "+msg.total;
+}else if(msg.type==="fallback"){
+finishExportUI();setStatus("MP4 export unavailable","text-rose-400");
+log(msg.reason||"This browser does not support the required WebCodecs encoder.");
+}else if(msg.type==="file"){
+finishExportUI();downloadBlob(msg.blob,"scriptdraw-animation.mp4");
+setStatus("MP4 export complete","text-emerald-400");log("MP4 export completed.");
+}
+}
+function stopMedia(){
+if(audioUrl&&!audioEl.paused)audioEl.pause();
+if(narrating){stopSpeech();narrating=false;setTtsBtn(false);}
+}
+function setTimeUI(t){
+currentTime=Math.max(0,Math.min(duration,t));$("scrubber").value=String(currentTime);
+$("timeLabel").textContent=currentTime.toFixed(2)+"s";
+}
+function narrationText(){return $("narration").value.trim().replace(/\s+/g," ");}
+
+function splitChunks(text){const out=[];let cur="";text.split(" ").forEach(function(w){cur=cur?cur+" "+w:w;if(cur.length>=26||/[.!?;]$/.test(w)||(cur.length>=14&&/,$/.test(w))){out.push(cur);cur="";}});if(cur)out.push(cur);return out;}
+
+function plan(){const text=narrationText();if(!text){$("narrNote").textContent="";return{cues:[]};}const cues=[];let note;if(ttsResult&&ttsResult.text===text&&ttsResult.segments&&ttsResult.segments.length){ttsResult.segments.forEach(function(seg){const chunks=splitChunks(seg.text),words=seg.text.split(" ").length,per=(seg.end-seg.start)/words;let t=seg.start;chunks.forEach(function(c){const d=c.split(" ").lengthper;cues.push({start:t,end:t+d,text:c});t+=d;});});const dur=ttsResult.pcm.length/ttsResult.rate;note=dur.toFixed(1)+"s voice · "+Math.round(dur/text.split(" ").length1000)+" ms/word"+(dur>duration-.1?" · longer than video":"");}else{const est=text.length/14,chunks=splitChunks(text),lens=chunks.map(function(c){return c.length+6;}),sum=lens.reduce(function(a,b){return a+b;},0),span=Math.min(duration-.3,est);let t=.15;chunks.forEach(function(c,i){const d=lens[i]/sum*span;cues.push({start:t,end:t+d,text:c});t+=d;});note="≈"+est.toFixed(1)+"s spoken (estimate until voice is generated)"+(est>duration-.3?" · too long, trim it":"");}$("narrNote").textContent=note;return{cues:cues};}
+
+function sendNarration(){if(worker)worker.postMessage({type:"narration",cues:plan().cues});}
+function sendShaderSettings(){if(worker)worker.postMessage({type:"shaderSettings",settings:{enabled:$("shaderEnabled").checked,intensity:Number($("shaderIntensity").value),speed:Number($("shaderSpeed").value),opacity:Number($("shaderOpacity").value)}});}
+
+function sendAudio(){if(!worker)return;if(audioData){const c=audioData.slice();worker.postMessage({type:"audio",data:c},[c.buffer]);}else worker.postMessage({type:"audio",data:null});}
+
+function extractStereoPcm(buf){const targetRate=44100,limit=Math.min(Math.ceil(buf.durationtargetRate),Math.ceil(AUDIO_SECONDStargetRate)),leftIn=buf.getChannelData(0),rightIn=buf.numberOfChannels>1?buf.getChannelData(1):leftIn,left=new Float32Array(limit),right=new Float32Array(limit),ratio=buf.sampleRate/targetRate;for(let i=0;i<limit;i++){const p=i*ratio,j=Math.min(buf.length-1,Math.floor(p)),k=Math.min(buf.length-1,j+1),f=p-j;left[i]=leftIn[j]+(leftIn[k]-leftIn[j])*f;right[i]=rightIn[j]+(rightIn[k]-rightIn[j])*f;}return{left:left,right:right};}
+
+function analyzeAudio(buf){const sr=buf.sampleRate,n=Math.min(buf.length,Math.floor(srAUDIO_SECONDS)),frames=Math.ceil(AUDIO_SECONDSAUDIO_FPS)+1,hop=sr/AUDIO_FPS,valid=Math.max(1,Math.min(frames,Math.ceil(n/hop))),chs=[];for(let c=0;c<buf.numberOfChannels;c++)chs.push(buf.getChannelData(c));const a1=1-Math.exp(-2Math.PI250/sr),a2=1-Math.exp(-2Math.PI2000/sr),sum=[new Float64Array(frames),new Float64Array(frames),new Float64Array(frames)],cnt=new Float64Array(frames);let l1=0,l2=0;for(let i=0;i<n;i++){let x=0;for(let c=0;c<chs.length;c++)x+=chs[c][i];x/=chs.length;l1+=a1*(x-l1);l2+=a2*(x-l2);const f=Math.min(frames-1,Math.floor(i/hop)),b=l1,m=l2-l1,t=x-l2;sum[0][f]+=bb;sum[1][f]+=mm;sum[2][f]+=tt;cnt[f]++;}const out=new Float32Array(frames3);for(let k=0;k<3;k++){const r=new Float32Array(frames);for(let f=0;f<frames;f++)r[f]=cnt[f]?Math.sqrt(sum[k][f]/cnt[f]):0;const sorted=Array.from(r.subarray(0,valid)).sort(function(a,b){return a-b;}),peak=sorted[Math.floor(sorted.length*.97)]||sorted[sorted.length-1]||0;let prev=0;for(let f=0;f<frames;f++){const v=peak>1e-6?Math.min(1,Math.pow(r[f]/peak,.8)):0;prev=v>prev?prev+(v-prev).7:prev+(v-prev).18;out[f*3+k]=prev;}}return out;}
+
+function clearAudio(){audioEl.pause();audioEl.removeAttribute("src");audioEl.load();if(audioUrl)URL.revokeObjectURL(audioUrl);audioUrl=null;audioData=null;audioPcm=null;$("audioFile").value="";$("audioClear").classList.add("hidden");$("audioNote").textContent="Visuals react to bass, mid and treble. MP4 includes uploaded audio when AAC encoding is supported.";sendAudio();}
+
+async function loadAudio(file){if(!file)return;const AC=window.AudioContext||window.webkitAudioContext;if(!AC){log("AudioContext is not supported in this browser.");return;}$("audioNote").textContent="Decoding "+file.name+"…";let ac=null;try{ac=new AC();const buf=await ac.decodeAudioData(await file.arrayBuffer());const data=analyzeAudio(buf),pcm=extractStereoPcm(buf);clearAudio();audioData=data;audioPcm=pcm;audioUrl=URL.createObjectURL(file);audioEl.src=audioUrl;$("audioClear").classList.remove("hidden");$("audioNote").textContent=file.name+" · "+buf.duration.toFixed(1)+"s · analyzed (first "+AUDIO_SECONDS+"s). MP4 audio is included when AAC encoding is supported.";log("Audio analyzed and converted to 44.1 kHz stereo PCM for MP4 muxing.");sendAudio();}catch(err){clearAudio();$("audioNote").textContent="Could not decode that file. Try an MP3 or WAV.";log("Audio: "+String(err&&err.message||err));}finally{if(ac&&ac.close)ac.close().catch(function(){});}}
+
+function setTtsBtn(on){ttsOn=on;$("ttsBtn").textContent=on?"■ Stop":"🔊 Preview Audio";}
+
+function showTtsLoad(show,pct,label){$("ttsLoad").classList.toggle("hidden",!show);if(!show)return;if(pct!=null)$("ttsLoadBar").style.width=Math.round(pct*100)+"%";if(label)$("ttsLoadLabel").textContent=label;}
+
+function failTtsJob(message){if(ttsJob){const j=ttsJob;ttsJob=null;j.reject(Error(message));}}
+
+function handleTtsMessage(e){const m=e.data||{};if(m.type==="loading"){showTtsLoad(true,m.pct,m.pct==null?(m.label||"Preparing voice model…"):"Preparing voice model… "+Math.round(m.pct*100)+"%");}else if(m.type==="cache"){showTtsLoad(true,null,"Using saved Kokoro model files…");}else if(m.type==="cacheWarning"){log("Voice cache warning: "+m.message);}else if(m.type==="modelReady"){showTtsLoad(true,1,"Voice model ready ("+m.device+", q8).");log("Kokoro voice ready on "+m.device+" · browser cache "+(m.cache?"enabled":"unavailable")+".");}else if(m.type==="note"){log("TTS: "+m.message);}else if(m.type==="status"){showTtsLoad(true,null,m.message);}else if(m.type==="done"){if(ttsJob&&ttsJob.id===m.id){const j=ttsJob;ttsJob=null;j.resolve(m);}}else if(m.type==="error"){if(ttsJob&&ttsJob.id===m.id)failTtsJob(m.message);}}
+
+function ensureTtsWorker(){if(ttsWorker)return ttsWorker;ttsUrl=URL.createObjectURL(new Blob([$("tts-worker-source").textContent],{type:"text/javascript"}));ttsWorker=new Worker(ttsUrl);ttsWorker.onmessage=handleTtsMessage;ttsWorker.onerror=function(e){log("Voice worker error: "+(e.message||"unknown"));failTtsJob(e.message||"voice worker crashed");try{ttsWorker.terminate();}catch(_){}ttsWorker=null;if(ttsUrl){URL.revokeObjectURL(ttsUrl);ttsUrl=null;}};return ttsWorker;}
+
+function generateNarration(text){return new Promise(function(resolve,reject){const id=++ttsReqId;ttsJob={id:id,resolve:resolve,reject:reject};showTtsLoad(true,0,"Starting offline voice…");ensureTtsWorker().postMessage({type:"generate",id:id,text:text,voice:"af_heart"});});}
+
+async function ensureNarration(){const text=narrationText();if(!text)return null;if(ttsResult&&ttsResult.text===text)return ttsResult;if(ttsBusy){toast("Voice is still generating…");return null;}ttsBusy=true;$("ttsBtn").disabled=true;try{const m=await generateNarration(text);ttsResult=Object.assign({},m,{text:text});sendNarration();log("Narration ready: "+(ttsResult.pcm.length/ttsResult.rate).toFixed(1)+"s"+(ttsResult.packets?" (AAC packets ready for MP4)":" (PCM only)")+".");return ttsResult;}catch(err){log("Offline voice failed: "+String(err&&err.message||err));return null;}finally{ttsBusy=false;$("ttsBtn").disabled=false;showTtsLoad(false);}}
+
+function stopNarrationSource(){if(ttsSource){try{ttsSource.onended=null;ttsSource.stop();}catch(_){}ttsSource=null;}}
+
+function playNarration(offset){const r=ttsResult;if(!r)return false;if(!ttsCtx)ttsCtx=new(window.AudioContext||window.webkitAudioContext)();if(ttsCtx.state==="suspended")ttsCtx.resume();stopNarrationSource();const buf=ttsCtx.createBuffer(1,r.pcm.length,r.rate);buf.copyToChannel(r.pcm,0);const src=ttsCtx.createBufferSource(),id=++ttsId;src.buffer=buf;src.connect(ttsCtx.destination);src.onended=function(){if(id!==ttsId)return;narrating=false;ttsSource=null;setTtsBtn(false);};ttsSource=src;src.start(0,Math.min(offset||0,Math.max(0,buf.duration-.01)));setTtsBtn(true);return true;}
+
+function speakLocal(text){if(!window.speechSynthesis){setTtsBtn(false);return;}toast("Offline voice failed, using the browser voice for preview.");const u=new SpeechSynthesisUtterance(text),id=++ttsId;u.onend=u.onerror=function(){if(id===ttsId)setTtsBtn(false);};window.speechSynthesis.cancel();window.speechSynthesis.speak(u);}
+
+function stopSpeech(){stopNarrationSource();if(window.speechSynthesis&&(window.speechSynthesis.speaking||window.speechSynthesis.pending))window.speechSynthesis.cancel();}
+
+async function speak(fromPlayback,offset){const text=narrationText();if(!text){log("Enter a narration script first.");return;}setTtsBtn(true);const r=await ensureNarration();if(!r){if(ttsBusy)setTtsBtn(false);else speakLocal(text);return;}narrating=!!fromPlayback;playNarration(offset||0);}
+
+function buildMix(narr){
+const hasMusic=!!(audioPcm&&audioPcm.left&&audioPcm.right);
+const hasVoice=!!(narr&&narr.pcm&&narr.pcm.length&&narr.rate>0);
+if(!hasMusic&&!hasVoice)return null;
+
+const sampleRate=44100;
+const frameCount=Math.ceil(duration*sampleRate);
+const left=new Float32Array(frameCount);
+const right=new Float32Array(frameCount);
+const MUSIC_GAIN=0.6;
+const VOICE_GAIN=1.0;
+
+if(hasMusic){
+const count=Math.min(frameCount,audioPcm.left.length,audioPcm.right.length);
+for(let i=0;i<count;i++){
+left[i]=audioPcm.left[i]*MUSIC_GAIN;
+right[i]=audioPcm.right[i]*MUSIC_GAIN;
+}
+}
+
+if(hasVoice){
+const voice=narr.pcm;
+const ratio=narr.rate/sampleRate;
+const count=Math.min(frameCount,Math.ceil(voice.length/ratio));
+for(let i=0;i<count;i++){
+const position=i*ratio;
+const a=Math.min(voice.length-1,Math.floor(position));
+const b=Math.min(voice.length-1,a+1);
+const fraction=position-a;
+const sample=(voice[a]+(voice[b]-voice[a])*fraction)*VOICE_GAIN;
+left[i]+=sample;
+right[i]+=sample;
+}
+}
+
+for(let i=0;i<frameCount;i++){
+left[i]=Math.max(-1,Math.min(1,left[i]));
+right[i]=Math.max(-1,Math.min(1,right[i]));
+}
+
+return {left:left,right:right,sampleRate:sampleRate};
+}
+
+async function exportAnimation(){if(!worker||!ready||exporting)return;const fast=$("exportQuality").value==="fast";$("previewResolution").textContent="Preview "+PREVIEW_W+" × "+PREVIEW_H+" · export "+(fast?"720 × 1280":"1080 × 1920");exporting=true;$("exportBtn").disabled=true;$("exportBtn").textContent="Exporting…";$("progressWrap").classList.remove("hidden");$("progressBar").style.width="0%";if(narrationText()&&!(ttsResult&&ttsResult.text===narrationText())){$("progressLabel").textContent="Generating narration with the offline voice…";await ensureNarration();if(!worker){finishExportUI();return;}}$("progressLabel").textContent="Preparing encoder…";const narr=ttsResult&&ttsResult.text===narrationText()?ttsResult:null;if(narr&&narr.packets&&narr.description&&!audioPcm){worker.postMessage({type:"audioPcm",data:null});worker.postMessage({type:"narrPackets",data:{packets:narr.packets,description:narr.description,codec:narr.codec,sampleRate:narr.rate,channels:narr.channels||1}});}else{const mix=buildMix(narr);worker.postMessage({type:"narrPackets",data:null});worker.postMessage({type:"audioPcm",data:mix},mix?[mix.left.buffer,mix.right.buffer]:[]);}setWatchdog(20000,"Export worker timed out; terminated.");worker.postMessage({type:"export",duration:duration,quality:$("exportQuality").value});}
+
+$("loadBtn").addEventListener("click",loadAnimation);
+$("addSceneBtn").addEventListener("click",addScene);
+["shaderEnabled","shaderIntensity","shaderSpeed","shaderOpacity"].forEach(function(id){$(id).addEventListener("input",function(){const v=Number(this.value);if(id==="shaderIntensity")$("shaderIntensityLabel").textContent=v.toFixed(2);if(id==="shaderSpeed")$("shaderSpeedLabel").textContent=v.toFixed(1)+"×";if(id==="shaderOpacity")$("shaderOpacityLabel").textContent=v.toFixed(2);sendShaderSettings();});});
+$("manualCode").addEventListener("input",function(){if(scenes[activeSceneIndex])scenes[activeSceneIndex].code=this.value;$("codeSummary").textContent=codeSummary();});
+$("motionJson").addEventListener("input",function(){syncMotionFromEditor(true);});
+$("motionResetBtn").addEventListener("click",function(){
+const s=scenes[activeSceneIndex];
+if(!s)return;
+const def=createDefaultMotion();
+s.motion=def;
+s.motionText=JSON.stringify(def,null,2);
+$("motionJson").value=s.motionText;
+syncMotionFromEditor(true);
+});
+$("sceneDuration").addEventListener("change",function(){if(scenes[activeSceneIndex])scenes[activeSceneIndex].duration=Math.max(.5,Math.min(60,Number(this.value)||5));});
+$("sceneTransition").addEventListener("change",function(){if(scenes[activeSceneIndex])scenes[activeSceneIndex].transition=this.value;});
+$("transitionDuration").addEventListener("input",function(){$("transitionDurationLabel").textContent=(Number(this.value)||.5).toFixed(1)+"s";if(scenes[activeSceneIndex])scenes[activeSceneIndex].transitionDuration=Number(this.value)||.5;});
+$("audioFile").addEventListener("change",function(){loadAudio(this.files&&this.files[0]);});
+$("audioClear").addEventListener("click",clearAudio);
+$("narration").addEventListener("input",sendNarration);
+$("ttsBtn").addEventListener("click",function(){
+if(navigator.storage&&navigator.storage.persist){navigator.storage.persist().catch(function(){});}
+if(ttsOn){ttsId++;stopSpeech();narrating=false;setTtsBtn(false);}
+else speak(false,0);
+});
+$("playBtn").addEventListener("click",function(){
+if(!worker||!ready)return;
+if(playing){worker.postMessage({type:"pause"});return;}
+const from=currentTime>=duration-.05?0:currentTime;
+if(audioUrl){audioEl.currentTime=from;audioEl.play().catch(function(e){log("Music playback: "+e.message);});}
+worker.postMessage({type:"play",time:from});
+});
+$("scrubber").addEventListener("input",function(e){
+if(!worker||!ready)return;
+if(playing)worker.postMessage({type:"pause"});
+setTimeUI(Number(e.target.value));worker.postMessage({type:"seek",time:currentTime});
+});
+$("exportBtn").addEventListener("click",exportAnimation);
+$("resetBtn").addEventListener("click",function(){
+if(worker&&ready){if(playing)worker.postMessage({type:"pause"});setTimeUI(0);worker.postMessage({type:"seek",time:0});}
+});
+$("previewResolution").textContent="Preview "+PREVIEW_W+" × "+PREVIEW_H+" · export up to 1080 × 1920";
+const initialMotion=createDefaultMotion();
+scenes=[{
+name:"Scene 1",
+prompt:"Manual animation",
+duration:DEFAULT_DURATION,
+code:fallbackCode,
+motion:initialMotion,
+motionText:JSON.stringify(initialMotion,null,2),
+motionValid:true,
+transition:"crossfade",
+transitionDuration:.5,
+status:"done"
+}];
+activeSceneIndex=0;loadSceneIntoEditor();
+$("codeSummary").textContent=codeSummary();
+log("Built-in Synthwave animation loaded.");
+loadAnimation();
+window.addEventListener("beforeunload",function(){
+clearWatchdog();if(worker)worker.terminate();if(workerUrl)URL.revokeObjectURL(workerUrl);
+if(ttsWorker)ttsWorker.terminate();if(ttsUrl)URL.revokeObjectURL(ttsUrl);
+});
+})();
+</script>
+
+</body></html>  (Note: I also added a defensive stopMedia() helper in the main script because handleWorkerMessage on msg.type==="paused" called stopMedia(), which was missing in the uploaded source and would otherwise throw a ReferenceError on pause.)
+4. Automated Test Suite (motion-engine.test.mjs)
+Save this alongside index.html and run with node --test motion-engine.test.mjs:
+import test from "node:test";
+import assert from "node:assert/strict";
+import fs from "node:fs";
+import vm from "node:vm";
+
+const html = fs.readFileSync(new URL("./index.html", import.meta.url), "utf8");
+
+function extractScriptBlock(id) {
+const re = new RegExp(<script[^>]*id=["']${id}["'][^>]*>([\\s\\S]*?)<\\/script>);
+const match = html.match(re);
+assert.ok(match, Missing <script id="${id}"> block);
+return match[1];
+}
+
+const workerSource = extractScriptBlock("worker-source");
+
+// Load MotionEngine from the actual embedded worker source into an isolated VM context
+const sandbox = {
+self: { postMessage() {} },
+performance: { now: () => 0 },
+OffscreenCanvas: class {},
+console
+};
+vm.createContext(sandbox);
+vm.runInContext(${workerSource}\nthis.__MotionEngine = MotionEngine;, sandbox);
+const MotionEngine = sandbox.__MotionEngine;
+
+test("1. Syntax validation of all script blocks in index.html", () => {
+assert.doesNotThrow(() => new vm.Script(workerSource, { filename: "worker-source.js" }));
+const ttsSource = extractScriptBlock("tts-worker-source");
+assert.doesNotThrow(() => new vm.Script(ttsSource, { filename: "tts-worker-source.js" }));
+const inlineScripts = [...html.matchAll(/<script>([\s\S]*?)</script>/g)];
+assert.ok(inlineScripts.length >= 1, "Expected main inline script");
+inlineScripts.forEach((m, idx) => {
+assert.doesNotThrow(() => new vm.Script(m[1], { filename: inline-${idx}.js }));
+});
+});
+
+test("2. Single keyframe returns constant value across all timestamps", () => {
+const motion = {
+version: 1,
+parameters: [
+{
+id: "alpha",
+name: "opacity",
+type: "number",
+keyframes: [{ id: "k1", time: 2, value: 0.42, easing: "easeInOut" }]
+}
+]
+};
+assert.equal(MotionEngine.evaluate(motion, 0).opacity, 0.42);
+assert.equal(MotionEngine.evaluate(motion, 2).opacity, 0.42);
+assert.equal(MotionEngine.evaluate(motion, 99).opacity, 0.42);
+});
+
+test("3. Clamping before first keyframe and after last keyframe", () => {
+const motion = {
+version: 1,
+parameters: [
+{
+id: "pos-x",
+name: "titleX",
+type: "number",
+keyframes: [
+{ id: "k1", time: 1, value: 100, easing: "linear" },
+{ id: "k2", time: 4, value: 700, easing: "linear" }
+]
+}
+]
+};
+assert.equal(MotionEngine.evaluate(motion, -5).titleX, 100);
+assert.equal(MotionEngine.evaluate(motion, 0.5).titleX, 100);
+assert.equal(MotionEngine.evaluate(motion, 2.5).titleX, 400);
+assert.equal(MotionEngine.evaluate(motion, 4).titleX, 700);
+assert.equal(MotionEngine.evaluate(motion, 12).titleX, 700);
+});
+
+test("4. Unsorted keyframes and duplicate timestamps resolve deterministically", () => {
+const motion = {
+version: 1,
+parameters: [
+{
+id: "step",
+name: "x",
+type: "number",
+keyframes: [
+{ id: "k-end", time: 4, value: 200, easing: "linear" },
+{ id: "k-jump-a", time: 2, value: 50, easing: "linear" },
+{ id: "k-jump-b", time: 2, value: 150, easing: "linear" },
+{ id: "k-start", time: 0, value: 0, easing: "linear" }
+]
+}
+]
+};
+assert.equal(MotionEngine.evaluate(motion, 1).x, 25);
+// At exact duplicate timestamp t=2, second keyframe at t=2 is the outgoing segment start
+assert.equal(MotionEngine.evaluate(motion, 2).x, 150);
+assert.equal(MotionEngine.evaluate(motion, 3).x, 175);
+});
+
+test("5. All easing curves behave mathematically as expected", () => {
+const easings = ["linear", "easeIn", "easeOut", "easeInOut", "backOut", "elasticOut"];
+for (const easing of easings) {
+const motion = {
+version: 1,
+parameters: [
+{
+id: p-${easing},
+name: "v",
+type: "number",
+keyframes: [
+{ id: "a", time: 0, value: 0, easing },
+{ id: "b", time: 1, value: 100, easing: "linear" }
+]
+}
+]
+};
+assert.equal(MotionEngine.evaluate(motion, 0).v, 0);
+assert.equal(MotionEngine.evaluate(motion, 1).v, 100);
+const mid = MotionEngine.evaluate(motion, 0.5).v;
+assert.ok(Number.isFinite(mid), ${easing} produced non-finite midpoint);
+if (easing === "linear") assert.equal(mid, 50);
+if (easing === "easeIn") assert.ok(mid < 50, easeIn midpoint ${mid} should be < 50);
+if (easing === "easeOut") assert.ok(mid > 50, easeOut midpoint ${mid} should be > 50);
+if (easing === "easeInOut") assert.equal(mid, 50);
+if (easing === "backOut") assert.ok(mid > 100, backOut midpoint ${mid} should overshoot 100);
+}
+});
+
+test("6. Empty tracks, invalid data, and non-finite numbers do not crash", () => {
+assert.deepEqual(MotionEngine.evaluate(null, 1), {});
+assert.deepEqual(MotionEngine.evaluate(undefined, 1), {});
+assert.deepEqual(MotionEngine.evaluate({}, Number.NaN), {});
+const messy = {
+version: 1,
+parameters: [
+{ id: "empty", name: "emptyTrack", type: "number", keyframes: [] },
+{
+id: "bad-kfs",
+name: "cleanTrack",
+type: "number",
+keyframes: [
+{ id: "bad1", time: NaN, value: 500, easing: "linear" },
+{ id: "bad2", time: 1, value: Infinity, easing: "linear" },
+{ id: "ok1", time: 0, value: 10, easing: "unknownEasing" },
+{ id: "ok2", time: 2, value: 30, easing: "linear" }
+]
+}
+]
+};
+const res = MotionEngine.evaluate(messy, 1);
+assert.equal("emptyTrack" in res, false);
+assert.equal(res.cleanTrack, 20);
+});
+
+test("7. Angle shortest-path, vec2, color, and discrete interpolation", () => {
+const motion = {
+version: 1,
+parameters: [
+{
+id: "rot",
+name: "angle",
+type: "angle",
+keyframes: [
+{ id: "a1", time: 0, value: 350, easing: "linear" },
+{ id: "a2", time: 1, value: 10, easing: "linear" }
+]
+},
+{
+id: "pos",
+name: "point",
+type: "vec2",
+keyframes: [
+{ id: "v1", time: 0, value: { x: 0, y: 100 }, easing: "linear" },
+{ id: "v2", time: 1, value: { x: 200, y: 300 }, easing: "linear" }
+]
+},
+{
+id: "tint",
+name: "fill",
+type: "color",
+keyframes: [
+{ id: "c1", time: 0, value: { r: 0, g: 100, b: 200, a: 0 }, easing: "linear" },
+{ id: "c2", time: 1, value: { r: 100, g: 200, b: 0, a: 1 }, easing: "linear" }
+]
+},
+{
+id: "vis",
+name: "visible",
+type: "discrete",
+keyframes: [
+{ id: "d1", time: 0, value: true, easing: "linear" },
+{ id: "d2", time: 1, value: false, easing: "linear" }
+]
+}
+]
+};
+const mid = MotionEngine.evaluate(motion, 0.5);
+assert.equal(mid.angle, 360);
+assert.deepEqual(mid.point, { x: 100, y: 200 });
+assert.deepEqual(mid.fill, { r: 50, g: 150, b: 100, a: 0.5 });
+assert.equal(mid.visible, true);
+assert.equal(MotionEngine.evaluate(motion, 1).visible, false);
+});
+
+5. Execution & Verification Status
+
+- Code & Logic Verification: Performed static structural and mathematical verification across the embedded worker evaluator, main-thread JSON validation/scene state management, and Synthwave proof-of-concept renderer.
+- Environment Limitation: Neither a headless browser (Playwright/Puppeteer), live WebGL/WebCodecs/AudioContext runtime, nor a local shell runner is available in this execution environment. Consequently, live browser rendering, mobile touch interaction on Galaxy S24 / Xclipse 940, Kokoro TTS synthesis, and MP4 export were not executed here and should be verified locally by running node --test motion-engine.test.mjs and opening index.html in Chrome/Android WebView.
+
+6. Preservation Statement
+   All existing capabilities in index.html—including the OffscreenCanvas render worker, WebCodecs H.264/AAC MP4 export (mp4-muxer), WebGL liquid background shader, multi-scene editing and transitions (crossfade, wipe, slide, zoom, none), audio upload/frequency analysis/stereo PCM mixing, offline Kokoro q8 TTS worker with persistent Cache Storage, and manual function render(ctx, time, meta) execution—were preserved intact without adding external dependencies or AI APIs.

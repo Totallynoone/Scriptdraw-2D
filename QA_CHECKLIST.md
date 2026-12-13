@@ -1,51 +1,89 @@
 # QA Checklist
 
-Record actual results and browser/device versions when testing. Do not mark a check complete based only on code inspection.
+Mark an item complete only after actually performing the test. Record browser/device and date for each run.
 
-## Startup
-- [ ] App loads with no uncaught console errors.
-- [ ] Built-in synthwave sample appears without calling Puter.
-- [ ] Status changes to Engine ready.
-- [ ] Canvas remains 9:16 and displays at mobile viewport sizes.
+## Baseline application
 
-## Preview
-- [ ] Play starts and Pause stops playback.
-- [ ] Scrubber seeks to the selected time.
-- [ ] Reset returns to time zero.
-- [ ] Duration changes update the playback range and renderer metadata.
-- [ ] Regenerating replaces the active renderer without reloading the page.
-- [ ] Invalid generated source produces a visible error and does not enable broken controls.
+- [ ] App loads without uncaught console errors.
+- [ ] Built-in Synthwave renderer loads automatically.
+- [ ] Manual renderer accepts valid code and rejects invalid signatures.
+- [ ] Play, Pause, seek and Reset work.
+- [ ] Worker crash/timeout is reported and controls recover.
+- [ ] Mobile layout remains usable in portrait orientation.
 
-## Worker recovery
-- [ ] A deliberately non-terminating render is stopped by the main-thread watchdog.
-- [ ] After termination, a new generation can start a fresh Worker.
-- [ ] A normal render exception is reported without crashing the page.
-- [ ] Worker errors do not leave export controls stuck in a disabled state.
+## Multi-scene editor
 
-## MP4 export
-- [ ] WebCodecs H.264 support is detected before encoding.
-- [ ] Export uses frame time i / fps.
-- [ ] Export progress advances and completes.
-- [ ] Downloaded MP4 opens in a standard player.
-- [ ] Verify 1080×1920 dimensions, expected duration and 60fps frame rate.
-- [ ] Verify no missing, duplicate or blank frames near the beginning/end.
-- [ ] Verify a failed encoder or muxer reports an error and restores controls.
+- [ ] Add a scene and confirm it appears in the list.
+- [ ] Select scenes and verify each retains its own code and settings.
+- [ ] Reorder scenes and verify timeline order changes.
+- [ ] Delete a scene and verify the final remaining scene cannot be deleted.
+- [ ] Change scene duration and verify total timeline duration updates after Load Animation.
+- [ ] Confirm total project duration above 60 seconds is rejected.
+- [ ] Confirm each scene runs with local time starting at zero.
 
-## WebM fallback
-- [ ] Force MP4 unsupported path.
-- [ ] MediaRecorder selects a supported WebM MIME type.
-- [ ] Recording runs for the selected duration.
-- [ ] Downloaded WebM plays and has the expected approximate duration.
-- [ ] UI clearly labels this as real-time WebM, not MP4.
+## Transitions
 
-## Target devices
+- [ ] Crossfade transition.
+- [ ] Wipe transition.
+- [ ] Slide transition.
+- [ ] Zoom transition.
+- [ ] Cut / no transition.
+- [ ] Transition duration slider (0.1–2.0 seconds).
+- [ ] Seeking into/out of transitions renders the expected frame.
+- [ ] Very short adjacent scenes do not overlap transition windows incorrectly.
+- [ ] Preview and MP4 export use identical transition timing and composition.
+
+## Liquid WebGL background
+
+- [ ] Enable/disable toggle.
+- [ ] GLSL shader compiles on target WebGL implementation.
+- [ ] 3D simplex noise produces a flowing liquid distortion.
+- [ ] Intensity, speed and opacity controls update the shader.
+- [ ] WebGL canvas resizes for preview/export dimensions.
+- [ ] Shader output is included in MP4 export.
+- [ ] WebGL unavailable path disables shader and leaves 2D renderer usable.
+- [ ] WebGL context-loss path disables shader without breaking the renderer.
+- [ ] Shader rendering pauses when disabled.
+- [ ] Mobile GPU use, heat and battery consumption are acceptable.
+
+## Rendering and export
+
+- [ ] OffscreenCanvas preview displays correctly.
+- [ ] WebCodecs H.264 support is checked before export.
+- [ ] Export uses frame time `i / fps`.
+- [ ] Exported MP4 opens and has expected resolution, duration and frame rate.
+- [ ] Verify 1080p 60fps and 720p 30fps modes independently.
+- [ ] Verify long exports do not exhaust mobile memory.
+- [ ] Check exported audio/video synchronisation.
+
+## Audio and TTS
+
+- [ ] MP3/WAV upload decodes and previews.
+- [ ] Bass/mid/treble metadata changes with uploaded music.
+- [ ] Music is included in MP4 when AAC encoding is supported.
+- [ ] Kokoro model initialises in the TTS Worker using WASM q8.
+- [ ] Second-run model assets are served from Cache Storage where eligible.
+- [ ] Cache warnings and unsupported Cache Storage are handled.
+- [ ] Browser speech fallback is distinguishable from Kokoro output.
+- [ ] Narration and music mix without clipping or timing drift.
+
+## Target browsers/devices
+
 - [ ] Desktop Chrome
-- [ ] Android Chrome on Samsung Galaxy S24
+- [ ] Android Chrome — Samsung Galaxy S24 Exynos
 - [ ] Samsung Internet
-- [ ] A browser without WebCodecs H.264 support
+- [ ] Browser without WebCodecs H.264 support
+- [ ] Browser without WebGL support
 
-## Security and resource handling
-- [ ] Confirm no generated render code is evaluated on the main thread.
-- [ ] Confirm Worker termination works when render code blocks its event loop.
-- [ ] Confirm no credentials or privileged application APIs are exposed to generated code.
-- [ ] Treat deny-list validation as a convenience filter, not a security boundary.
+
+## Keyframe motion engine
+
+- [ ] Open the default scene and confirm the Synthwave title follows the default `titleX` track.
+- [ ] Edit a numeric track and confirm the preview updates without recompiling the animation.
+- [ ] Enter invalid JSON; confirm the text remains intact and an error is shown.
+- [ ] Switch scenes with valid and invalid motion JSON; confirm each scene retains its own text/data.
+- [ ] Test empty, single-keyframe, unsorted and duplicate-time tracks.
+- [ ] Test number, angle, vec2, colour and discrete interpolation.
+- [ ] Scrub and play across scene boundaries; verify scene-local keyframe time.
+- [ ] Export MP4 and compare motion timing with preview.
+- [ ] Run `node --test motion-engine.test.mjs`.

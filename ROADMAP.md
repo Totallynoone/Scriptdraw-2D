@@ -1,42 +1,72 @@
 # Roadmap
 
-This roadmap is a planning document, not a claim that these features are implemented.
+A checked box means implemented in source, not necessarily device-tested.
 
-## Milestone 0 — Reliable core (current)
-- [x] Single-file app shell and responsive dark UI
-- [x] 1080×1920 portrait canvas contract
-- [x] Built-in synthwave renderer
-- [x] Puter.js prompt-to-render-function request
-- [x] Worker-only generated-code compilation and preview
-- [x] Worker-side WebCodecs MP4 export path
-- [x] Real-time WebM fallback path
-- [ ] Verify all paths in desktop Chrome
-- [ ] Verify all paths in Android Chrome / Samsung Internet
-- [ ] Test deliberate infinite-loop and Worker-recovery behavior
+## M0 — Pure manual engine
 
-## Milestone 1 — Reliability and compatibility
-- [ ] Test H.264 profile support and muxer output across target browsers
-- [ ] Verify exported MP4 duration, resolution, frame rate and playback
-- [ ] Verify MediaRecorder WebM fallback and MIME selection
-- [ ] Add visible, actionable errors for unsupported OffscreenCanvas / WebCodecs
-- [ ] Add automated static checks for script syntax and required UI elements
-- [ ] Measure memory and thermal behavior on mid-range Android hardware
+- [x] Single-file HTML app.
+- [x] Manual renderer paste and load.
+- [x] Built-in Synthwave example.
+- [x] OffscreenCanvas Worker preview.
+- [x] Deterministic WebCodecs MP4 export.
+- [x] Music upload and frequency-band analysis.
+- [x] Kokoro-82M TTS in WASM q8.
+- [x] Best-effort persistent browser cache for eligible model assets.
 
-## Milestone 2 — Creator workflow
-- [ ] Save and load prompt + generated code locally
-- [ ] Add regenerate / revert-to-previous-render controls
-- [ ] Add export settings and clear file metadata
-- [ ] Add starter prompt presets
-- [ ] Add optional background / palette controls
+## M1 — Pro scene and transition engine (implemented in source; QA pending)
 
-## Milestone 3 — Editing tools
-- [ ] Add a lightweight scene/layer model
-- [ ] Add keyframe and timing controls
-- [ ] Add text styling and reusable animation primitives
-- [ ] Add reusable templates without abandoning the simple prompt-first workflow
+- [x] User-facing scene list.
+- [x] Add, select, reorder and delete scenes.
+- [x] Per-scene render code and duration.
+- [x] Per-boundary transition selection.
+- [x] Crossfade, Wipe, Slide and Zoom.
+- [x] Cut / no-transition option.
+- [x] Adjustable transition duration.
+- [x] Shared transition compositor for preview and export.
+- [x] Transition-aware timeline duration and 60-second limit.
+- [ ] Browser integration QA for scene editing and all transitions.
+- [ ] Verify exported MP4 transition parity and frame timing on target browsers.
 
-## Non-goals until core stability
-- Full desktop NLE replacement
-- Multi-track audio editing
-- Arbitrary third-party asset execution
-- Claiming generated code is secure merely because it runs in a Worker
+## M2 — Liquid WebGL background (implemented in source; GPU QA pending)
+
+- [x] Worker-owned OffscreenCanvas WebGL layer.
+- [x] GLSL procedural liquid distortion using 3D simplex noise.
+- [x] Enable/disable toggle.
+- [x] Intensity, speed and opacity controls.
+- [x] Deterministic time input from render timestamp.
+- [x] Composite shader output into preview and MP4 frames.
+- [x] WebGL initialisation failure and context-loss warning path.
+- [ ] Compile and visually inspect shader on desktop and Android GPUs.
+- [ ] Measure mobile GPU use, heat and battery consumption.
+
+
+## M3 — Keyframe motion engine foundation (implemented in source; QA pending)
+
+- [x] Versioned per-scene motion data with stable IDs.
+- [x] Scene-local keyframe times.
+- [x] Deterministic evaluator shared by preview and MP4 export through the render Worker.
+- [x] Numeric, angle, vec2, RGBA colour and discrete interpolation.
+- [x] Linear, Ease In, Ease Out, Ease In/Out, Back Out and Elastic Out easing.
+- [x] Expose evaluated values through `meta.motion` while preserving the renderer contract.
+- [x] Per-scene JSON editor, validation, invalid-text retention and reset example.
+- [x] Synthwave `titleX` proof of concept.
+- [x] Node unit-test file for evaluator edge cases.
+- [ ] Run `node --test motion-engine.test.mjs` in a local Node environment.
+- [ ] Browser QA: scrub, play, edit JSON live, switch scenes and export MP4.
+- [ ] Verify scene transition boundaries and performance on Android Chrome / Samsung Internet.
+
+## M4 — Creator workflow
+
+- [ ] Save/load projects locally.
+- [ ] Scene templates and reusable code snippets.
+- [ ] Export metadata and filename controls.
+- [ ] Background/palette presets.
+- [ ] Better timeline navigation.
+
+## Explicit non-goals
+
+- No LLM or AI code generation.
+- No Groq or other API-key integration.
+- No backend requirement.
+- No claim that the Worker is a secure sandbox.
+- No full desktop NLE replacement in the near term.
