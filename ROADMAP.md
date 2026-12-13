@@ -1,8 +1,8 @@
 # Roadmap
 
-This document distinguishes current source functionality from planned work. A checked box means implemented in source, not necessarily device-tested.
+A checked box means implemented in source, not necessarily device-tested.
 
-## M0 — Pure manual engine (current baseline)
+## M0 — Pure manual engine
 
 - [x] Single-file HTML app.
 - [x] Manual renderer paste and load.
@@ -12,22 +12,20 @@ This document distinguishes current source functionality from planned work. A ch
 - [x] Music upload and frequency-band analysis.
 - [x] Kokoro-82M TTS in WASM q8.
 - [x] Best-effort persistent browser cache for eligible model assets.
-- [ ] Desktop browser integration QA.
-- [ ] Android Chrome / Samsung Internet QA.
-- [ ] Verify Kokoro second-load cache hits on the target phone.
-- [ ] Verify MP4 audio/video sync and output metadata.
 
-## M1 — Pro scene and transition engine
+## M1 — Pro scene and transition engine (implemented in source; QA pending)
 
-- [ ] User-facing scene list.
-- [ ] Add, duplicate, delete and reorder scenes.
-- [ ] Per-scene render code and duration.
-- [ ] Per-boundary transition selection.
-- [ ] Crossfade, Wipe, Slide and Zoom.
-- [ ] Adjustable transition duration.
-- [ ] Shared transition compositor for preview and export.
-- [ ] Transition-aware scrubber and total duration calculation.
-- [ ] Memory-conscious reuse of offscreen surfaces.
+- [x] User-facing scene list.
+- [x] Add, select, reorder and delete scenes.
+- [x] Per-scene render code and duration.
+- [x] Per-boundary transition selection.
+- [x] Crossfade, Wipe, Slide and Zoom.
+- [x] Cut / no-transition option.
+- [x] Adjustable transition duration.
+- [x] Shared transition compositor for preview and export.
+- [x] Transition-aware timeline duration and 60-second limit.
+- [ ] Browser integration QA for scene editing and all transitions.
+- [ ] Verify exported MP4 transition parity and frame timing on target browsers.
 
 ## M2 — Liquid WebGL background
 
