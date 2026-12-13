@@ -190,7 +190,7 @@ self.onmessage=async function(event){const msg=event.data||{};try{if(msg.type===
 "use strict";
 let tts=null,loading=null,files={},deviceUsed="wasm";
 function post(type,extra,tr){self.postMessage(Object.assign({type:type},extra||{}),tr||[]);}
-function onProgress(p){if(!p)return;if(p.status==="progress"&&p.total){files[p.file]={l:p.loaded||0,t:p.total};let l=0,t=0;for(const k in files){l+=files[k].l;t+=files[k].t;}post("loading",{pct:t?Math.min(1,l/t):0,loaded:l,total:t});}else if(p.status==="initiate"){post("loading",{pct:null,label:"Fetching "+String(p.file||"voice model").split("/").pop()+"…"});}}
+function onProgress(p){if(!p)return;if(p.status==="progress"&&p.total){files[p.file]={l:p.loaded||0,t:p.total};let l=0,t=0;for(const k in files){l+=files[k].l;t+=files[k].t;}post("loading",{pct:t?Math.min(1,l/t):0,loaded:l,total:t,label:"Preparing saved voice model…"});}else if(p.status==="initiate"){post("loading",{pct:null,label:"Checking "+String(p.file||"voice model").split("/").pop()+"…"});}}
 async function installPersistentModelCache(){
   if(!self.caches||!self.fetch)return false;
   const cache=await self.caches.open("scriptdraw-kokoro-assets-v1");
@@ -410,7 +410,7 @@ function showTtsLoad(show,pct,label){$("ttsLoad").classList.toggle("hidden",!sho
 
 function failTtsJob(message){if(ttsJob){const j=ttsJob;ttsJob=null;j.reject(Error(message));}}
 
-function handleTtsMessage(e){const m=e.data||{};if(m.type==="loading"){showTtsLoad(true,m.pct,m.pct==null?(m.label||"Preparing voice model…"):"Downloading voice model… "+Math.round(m.pct*100)+"% · "+(m.loaded/1048576).toFixed(0)+" / "+(m.total/1048576).toFixed(0)+" MB (first use only)");}else if(m.type==="modelReady"){showTtsLoad(true,1,"Voice model ready ("+m.device+", q8).");log("Kokoro voice ready on "+m.device+".");}else if(m.type==="note"){log("TTS: "+m.message);}else if(m.type==="status"){showTtsLoad(true,null,m.message);}else if(m.type==="done"){if(ttsJob&&ttsJob.id===m.id){const j=ttsJob;ttsJob=null;j.resolve(m);}}else if(m.type==="error"){if(ttsJob&&ttsJob.id===m.id)failTtsJob(m.message);}}
+function handleTtsMessage(e){const m=e.data||{};if(m.type==="loading"){showTtsLoad(true,m.pct,m.pct==null?(m.label||"Preparing voice model…"):"Preparing voice model… "+Math.round(m.pct*100)+"%");}else if(m.type==="cache"){showTtsLoad(true,null,"Using saved Kokoro model files…");}else if(m.type==="cacheWarning"){log("Voice cache warning: "+m.message);}else if(m.type==="modelReady"){showTtsLoad(true,1,"Voice model ready ("+m.device+", q8).");log("Kokoro voice ready on "+m.device+" · browser cache "+(m.cache?"enabled":"unavailable")+".");}else if(m.type==="note"){log("TTS: "+m.message);}else if(m.type==="status"){showTtsLoad(true,null,m.message);}else if(m.type==="done"){if(ttsJob&&ttsJob.id===m.id){const j=ttsJob;ttsJob=null;j.resolve(m);}}else if(m.type==="error"){if(ttsJob&&ttsJob.id===m.id)failTtsJob(m.message);}}
 
 function ensureTtsWorker(){if(ttsWorker)return ttsWorker;ttsUrl=URL.createObjectURL(new Blob([$("tts-worker-source").textContent],{type:"text/javascript"}));ttsWorker=new Worker(ttsUrl);ttsWorker.onmessage=handleTtsMessage;ttsWorker.onerror=function(e){log("Voice worker error: "+(e.message||"unknown"));failTtsJob(e.message||"voice worker crashed");try{ttsWorker.terminate();}catch(_){}ttsWorker=null;if(ttsUrl){URL.revokeObjectURL(ttsUrl);ttsUrl=null;}};return ttsWorker;}
 
