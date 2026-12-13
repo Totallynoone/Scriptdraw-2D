@@ -36,7 +36,7 @@ ctx is CanvasRenderingContext2D; time is elapsed seconds; meta is { width, heigh
 ## Message protocol
 | Message | Direction | Purpose |
 |---|---|---|
-| init | Main → Worker | Transfer OffscreenCanvas and initial renderer |
+| init | Main → Worker | Send initial renderer and duration; Worker creates its private OffscreenCanvas |
 | compile | Main → Worker | Replace renderer and update duration |
 | ready | Worker → Main | Renderer compiled |
 | frame | Worker → Main | Transfer preview ImageBitmap |
