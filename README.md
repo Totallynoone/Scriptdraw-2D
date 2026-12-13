@@ -5,6 +5,9 @@ A mobile-friendly, single-file Canvas 2D motion graphics tool. Paste JavaScript 
 ## Current features
 
 - Manual animation editor using `function render(ctx, time, meta)`.
+- Per-scene keyframe motion data exposed as `meta.motion`.
+- Deterministic Worker-side keyframe evaluation with numeric, angle, vector, colour and discrete tracks.
+- Linear, Ease In, Ease Out, Ease In/Out, Back Out and Elastic Out easing.
 - Built-in Synthwave renderer.
 - Multi-scene list with add, select, reorder and delete controls.
 - Per-scene duration and outgoing transition settings.
@@ -25,13 +28,15 @@ A mobile-friendly, single-file Canvas 2D motion graphics tool. Paste JavaScript 
 
 1. Open the GitHub Pages deployment or serve `index.html` from an HTTP server.
 2. Select a scene and paste a complete renderer beginning with `function render(ctx, time, meta)`.
-3. Use **+ Add Scene** to create additional scenes.
-4. Select a scene to edit its code, duration and transition to the next scene.
-5. Choose **Load Animation** to compile the complete scene timeline.
-6. Optionally enable the liquid background and adjust its controls.
-7. Preview, pause, seek and reset.
-8. Optionally generate narration or upload music.
-9. Export MP4 using the desired quality preset.
+3. Edit the scene's **Motion Data (JSON)** panel to define keyframe tracks; use `meta.motion.<name>` inside the renderer.
+4. Select **Load Animation** to compile the complete scene timeline.
+5. Use **+ Add Scene** to create additional scenes.
+6. Select a scene to edit its code, duration and transition to the next scene.
+7. Choose **Load Animation** to compile the complete scene timeline.
+8. Optionally enable the liquid background and adjust its controls.
+9. Preview, pause, seek and reset.
+10. Optionally generate narration or upload music.
+11. Export MP4 using the desired quality preset.
 
 ## Renderer contract
 
@@ -77,3 +82,10 @@ A Worker protects page responsiveness but is not a hardened JavaScript sandbox. 
 ## Remaining work
 
 The scene, transition and shader features are implemented in source but still require browser/device QA. In particular, verify WebGL support/context-loss behaviour, MP4 export parity, Kokoro cache reuse and performance on Android Chrome before describing them as tested.
+
+
+## Keyframe motion data
+
+Each scene owns a versioned motion object with stable track and keyframe IDs. Keyframe times are scene-local seconds. The renderer receives evaluated values through `meta.motion`, so existing render functions remain compatible. For example, the built-in Synthwave renderer reads `meta.motion.titleX`.
+
+Supported track types: `number`, `angle`, `vec2`, `color` (RGBA object), and `discrete`. Supported easing names: `linear`, `easeIn`, `easeOut`, `easeInOut`, `backOut`, and `elasticOut`. Invalid JSON is retained in the editor and reported; it is not silently discarded. Run `node --test motion-engine.test.mjs` to exercise the embedded evaluator.
