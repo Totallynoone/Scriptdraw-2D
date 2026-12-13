@@ -15,6 +15,10 @@ Source of truth: `index.html`
 - [x] Adjustable transition duration (0.1–2.0 seconds).
 - [x] Shared transition compositor for preview and export.
 - [x] 60-second total timeline limit.
+- [x] Procedural WebGL liquid background using GLSL and 3D simplex noise.
+- [x] Shader enable/disable, intensity, speed and opacity controls.
+- [x] Shader background compositing in the shared preview/export render path.
+- [x] WebGL initialisation and context-loss error handling.
 - [x] 9:16 preview and logical 1080×1920 render dimensions.
 - [x] Dedicated rendering Worker and OffscreenCanvas.
 - [x] Worker-side WebCodecs H.264 MP4 export using mp4-muxer 5.1.5.
@@ -25,14 +29,6 @@ Source of truth: `index.html`
 - [x] Separate Kokoro TTS Worker using WASM q8.
 - [x] Best-effort Cache Storage model-asset caching and persistent-storage request.
 - [x] Browser speech synthesis fallback when Kokoro preview generation fails.
-
-## Not implemented
-
-- [ ] Procedural WebGL liquid background.
-- [ ] Shader controls (toggle, intensity, speed, opacity).
-- [ ] Shader compositing into exported MP4.
-- [ ] Save/load projects.
-- [ ] Automated browser integration tests.
 
 ## Known limitations and risks
 
@@ -55,11 +51,12 @@ Source of truth: `index.html`
 | Multi-scene editor | Present | Pending |
 | Crossfade/Wipe/Slide/Zoom | Present | Pending |
 | Preview/export transition parity | Shared code path | Pending |
+| WebGL liquid background | Present | Pending |
+| WebGL context-loss handling | Present | Pending |
 | MP4 export | Present | Pending |
 | Music analysis/mixing | Present | Pending |
 | Kokoro WASM q8 | Present | Pending |
 | Kokoro persistent asset cache | Present | Pending |
-| WebGL shader background | Not present | Not applicable |
 
-**Important:** JavaScript syntax checks passed for the main page script, rendering Worker source and TTS Worker source after the scene-transition changes. This is not equivalent to browser integration testing or Android device QA.
+**Important:** JavaScript syntax checks passed for the main page script, rendering Worker source and TTS Worker source after the scene/shader changes. This is not equivalent to browser integration testing or Android device QA. The GLSL shader has not been compiled on an actual target GPU in this audit.
 
