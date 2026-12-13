@@ -10,14 +10,14 @@
 - Renders UI and handles user input.
 - Calls Puter.js to obtain a render function.
 - Performs basic source validation before sending code to the Worker.
-- Transfers an OffscreenCanvas to the Worker.
-- Receives ImageBitmap preview frames and draws them to the visible HTML canvas.
+- Owns the visible HTML canvas 2D context.
+- Receives ImageBitmap preview frames from the Worker and draws them to the visible HTML canvas.
 - Updates status and progress; owns watchdog and can terminate a stuck Worker.
 - Downloads the final Blob.
 - Uses MediaRecorder only for the real-time WebM fallback. It never evaluates generated JavaScript.
 
 ## Dedicated Worker
-- Receives the OffscreenCanvas.
+- Creates and owns a private OffscreenCanvas (1080×1920); it does not take over the visible HTML canvas.
 - Attempts to disable selected network/storage APIs as defense-in-depth.
 - Validates the expected function signature and compiles generated code in the Worker.
 - Runs preview rendering and sends ImageBitmap frames to the main thread.
