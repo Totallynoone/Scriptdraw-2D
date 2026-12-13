@@ -1,6 +1,6 @@
 # ScriptDraw 2D
 
-A mobile-friendly, single-file Canvas 2D motion graphics tool. Paste JavaScript render functions into scenes, choose transitions, preview the timeline, add narration with local Kokoro TTS, upload music, and export MP4 where WebCodecs is supported.
+A mobile-friendly, single-file Canvas 2D motion graphics tool. Paste JavaScript render functions into scenes, choose transitions, preview the timeline, optionally add narration with local Kokoro TTS and music, and export MP4 where WebCodecs is supported. A procedural WebGL liquid background can be composited beneath the scene layers.
 
 ## Current features
 
@@ -12,7 +12,10 @@ A mobile-friendly, single-file Canvas 2D motion graphics tool. Paste JavaScript 
 - Adjustable transition duration (0.1–2.0 seconds).
 - 9:16 portrait preview with logical 1080×1920 rendering.
 - Dedicated rendering Worker using OffscreenCanvas.
-- Deterministic WebCodecs MP4 export through `mp4-muxer`.
+- Worker-side WebCodecs MP4 export using `mp4-muxer`.
+- Procedural WebGL background using a GLSL fragment shader with 3D simplex noise.
+- Shader enable/disable, intensity, speed and opacity controls.
+- Shader background is composited in the same render path used by preview and export.
 - Local Kokoro-82M voice generation using WASM q8.
 - Best-effort browser Cache Storage for eligible Kokoro model assets.
 - MP3/WAV music upload, bass/mid/treble analysis, playback and audio mixing.
@@ -25,9 +28,10 @@ A mobile-friendly, single-file Canvas 2D motion graphics tool. Paste JavaScript 
 3. Use **+ Add Scene** to create additional scenes.
 4. Select a scene to edit its code, duration and transition to the next scene.
 5. Choose **Load Animation** to compile the complete scene timeline.
-6. Preview, pause, seek and reset.
-7. Optionally generate narration or upload music.
-8. Export MP4 using the desired quality preset.
+6. Optionally enable the liquid background and adjust its controls.
+7. Preview, pause, seek and reset.
+8. Optionally generate narration or upload music.
+9. Export MP4 using the desired quality preset.
 
 ## Renderer contract
 
@@ -53,6 +57,8 @@ Each scene has its own render function. The transition setting belongs to the ou
 
 - MP4 export requires WebCodecs H.264 support and a working dynamic import of `mp4-muxer`.
 - Export frame `i` is rendered at `i / fps`.
+- The WebGL background is generated from the frame timestamp in the Worker and composited into both preview and export.
+- If WebGL is unavailable or its context is lost, the liquid background is disabled and the rest of the renderer remains usable.
 - If the browser cannot encode MP4, the app reports that export is unavailable.
 - 1080×1920 at 60fps can be memory- and thermally-intensive on mobile devices. The 720×1280 at 30fps preset is lighter.
 
@@ -70,4 +76,4 @@ A Worker protects page responsiveness but is not a hardened JavaScript sandbox. 
 
 ## Remaining work
 
-The multi-scene transition engine is implemented in source but still needs browser/device QA. The procedural WebGL liquid background remains planned and must be integrated into both preview and export before it can be considered complete.
+The scene, transition and shader features are implemented in source but still require browser/device QA. In particular, verify WebGL support/context-loss behaviour, MP4 export parity, Kokoro cache reuse and performance on Android Chrome before describing them as tested.
