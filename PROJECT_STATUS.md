@@ -7,6 +7,15 @@ Source of truth: `index.html`
 
 ## Implemented in source
 
+- [x] Versioned per-scene keyframe motion data with stable track and keyframe IDs.
+- [x] Deterministic Worker-side keyframe evaluation using scene-local time.
+- [x] Numeric, angle, vec2, RGBA colour and discrete interpolation.
+- [x] Linear, Ease In/Out/In-Out, Back Out and Elastic Out easing.
+- [x] `meta.motion` values added to the existing renderer metadata.
+- [x] Per-scene JSON editor, validation, invalid-text retention and reset example.
+- [x] Synthwave `titleX` motion proof of concept.
+- [x] `motion-engine.test.mjs` unit-test suite added.
+
 - [x] Single-file HTML application; no build step.
 - [x] Manual JavaScript renderer editor and built-in Synthwave example.
 - [x] Multi-scene list: add, select, reorder and delete.
@@ -47,6 +56,9 @@ Source of truth: `index.html`
 | Area | Source inspection | Browser/device QA |
 |---|---|---|
 | Manual renderer and Worker | Present | Pending |
+| Keyframe motion evaluator | Present; unit tests added | Pending |
+| Per-scene Motion JSON editor | Present | Pending |
+| Preview/export motion parity | Shared render path | Pending |
 | OffscreenCanvas preview | Present | Pending |
 | Multi-scene editor | Present | Pending |
 | Crossfade/Wipe/Slide/Zoom | Present | Pending |
