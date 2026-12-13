@@ -1,57 +1,77 @@
 # Architecture
 
-## Constraints
-- One application source file: index.html.
-- No build step and no package manager requirement.
-- Mobile-first UI; portrait 9:16 output at 1080×1920.
-- Runtime CDNs: Tailwind CSS, Puter.js, and mp4-muxer 5.1.5 (dynamically imported by the Worker for MP4 export).
+## Product constraints
+
+- Single application source: `index.html`.
+- No build step or package manager.
+- Mobile-first UI; portrait 9:16 logical output at 1080×1920.
+- Main UI and app state live on the page main thread.
+- Rendering and renderer compilation run in a dedicated Worker.
+- Kokoro runs in a separate dedicated Worker.
+- No LLM, prompt-generation provider, Groq integration or user API-key flow.
 
 ## Main thread
-- Renders UI and handles user input.
-- Calls Puter.js to obtain a render function.
-- Performs basic source validation before sending code to the Worker.
-- Owns the visible HTML canvas 2D context.
-- Receives ImageBitmap preview frames from the Worker and draws them to the visible HTML canvas.
-- Updates status and progress; owns watchdog and can terminate a stuck Worker.
-- Downloads the final Blob.
-- Uses MediaRecorder only for the real-time WebM fallback. It never evaluates generated JavaScript.
 
-## Dedicated Worker
-- Creates and owns a private OffscreenCanvas (1080×1920); it does not take over the visible HTML canvas.
-- Attempts to disable selected network/storage APIs as defense-in-depth.
-- Validates the expected function signature and compiles generated code in the Worker.
-- Runs preview rendering and sends ImageBitmap frames to the main thread.
-- Encodes MP4 frame-by-frame with WebCodecs and mp4-muxer.
-- Export frame time is deterministic: frame index divided by frame rate.
+- Owns the visible HTML canvas and UI controls.
+- Validates the manual function signature and size before sending code to the rendering Worker.
+- Transfers the visible canvas to an OffscreenCanvas-backed rendering Worker; after Worker replacement, a fresh canvas element is created because a transferred canvas cannot be transferred again.
+- Owns uploaded music decoding, analysis and preview playback.
+- Requests Kokoro speech generation from the TTS Worker and plays returned PCM through Web Audio.
+- Builds the final mixed PCM for export when narration/music are available.
+- Receives render/export status and progress messages and downloads the final MP4 Blob.
+- Uses a watchdog to terminate a Worker that stops responding.
+
+## Rendering Worker
+
+- Receives one or more scene descriptors through `init` / `compile`.
+- Compiles each `render(ctx, time, meta)` function in the Worker.
+- Owns the preview OffscreenCanvas and a separate OffscreenCanvas for export.
+- Renders deterministic frames for preview seeking and export.
+- Contains a scene-array abstraction and a fixed-duration smooth crossfade around scene boundaries. The current UI sends one scene, so multi-scene editing is not exposed yet.
+- Draws narration captions when the renderer does not appear to draw the active caption itself.
+- Encodes MP4 with WebCodecs and `mp4-muxer` 5.1.5.
+- Sends export progress and the completed Blob to the main thread.
 
 ## Render contract
-The generated function signature is:
+
 ```js
 function render(ctx, time, meta) {
   // Draw one complete frame.
 }
 ```
-ctx is CanvasRenderingContext2D; time is elapsed seconds; meta is { width, height, duration, fps }. The renderer should draw the full frame every call. Identical inputs should produce identical output. Keep loops bounded and avoid external state or side effects.
 
-## Message protocol
-| Message | Direction | Purpose |
-|---|---|---|
-| init | Main → Worker | Send initial renderer and duration; Worker creates its private OffscreenCanvas |
-| compile | Main → Worker | Replace renderer and update duration |
-| ready | Worker → Main | Renderer compiled |
-| frame | Worker → Main | Transfer preview ImageBitmap |
-| play / pause | Main → Worker | Control preview |
-| seek | Main → Worker | Render selected time |
-| export | Main → Worker | Start deterministic MP4 export |
-| progress | Worker → Main | Export progress |
-| file | Worker → Main | Return encoded MP4 Blob |
-| fallback | Worker → Main | Request WebM fallback |
+The Worker supplies logical dimensions, scene duration, frame rate, scene index/count, total duration, audio-reactivity values, subtitle text and video-background availability.
 
-## Failure handling
-- Main-thread watchdog terminates a Worker that stops responding.
-- If a Worker is terminated after canvas transfer, the visible canvas element is replaced before a new Worker is started.
-- Worker errors are reported in the UI.
-- WebM fallback records in real time; it is not a deterministic substitute for MP4.
+Export frame `i` is rendered at `i / fps`. Keep renderers deterministic for identical inputs. Avoid unbounded loops, external state and side effects.
+
+## TTS Worker
+
+- Dynamically imports Kokoro JS and the `onnx-community/Kokoro-82M-v1.0-ONNX` model.
+- Uses WASM q8 inference.
+- Attempts best-effort Cache Storage interception for eligible model/module fetches.
+- Generates PCM speech and optionally encodes AAC packets when WebCodecs AudioEncoder supports the configuration.
+- The model must initialise into memory after each page reload even when its assets are cached.
+- If offline Kokoro fails, the main thread uses browser speech synthesis as a preview fallback.
+
+## Audio pipeline
+
+- Uploaded MP3/WAV is decoded with AudioContext.
+- Bass, mid and treble envelopes are calculated for renderer metadata.
+- Stereo PCM is resampled to 44.1kHz for export.
+- Narration PCM is mixed with music and clipped to the valid floating-point range before AAC encoding.
+- AAC muxing is optional; an MP4 may be exported without audio if audio encoding/muxing fails.
+
+## Current scene/transition limitations
+
+The Worker already accepts an array of scene descriptors, but the visible editor currently exposes one manual code field and sends one scene. Its transition implementation is a hard-coded smooth crossfade; there is no scene list, scene duration editor, transition selector or configurable transition duration. Crossfade/Wipe/Slide/Zoom are planned, not implemented.
 
 ## Security limitations
-A Worker is not a hardened sandbox. Generated JavaScript may reach Worker globals and use language-level escape techniques. Keyword deny-lists and attempts to disable selected APIs are defense-in-depth, not a security guarantee. Never expose credentials or privileged capabilities to generated code. Production use requires a substantially stronger isolation design and a restrictive, tested policy for network/runtime capabilities.
+
+The Worker is an isolation/responsiveness boundary, not a complete sandbox. The validator uses signature/size checks and a limited forbidden-token filter; it is not a JavaScript parser or security boundary. Pasted code can potentially escape intended restrictions. Never place credentials or privileged application capabilities in the renderer Worker.
+
+## Browser compatibility
+
+- MP4 export depends on WebCodecs H.264 and dynamic Worker module import.
+- OffscreenCanvas and Worker support are required for the current renderer architecture.
+- Cache Storage and persistent-storage requests are best-effort; browser policy may reject or evict data.
+- Actual Android Chrome/Samsung Internet compatibility has not yet been verified.
