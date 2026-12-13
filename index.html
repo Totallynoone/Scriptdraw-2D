@@ -58,7 +58,6 @@ if(useAudio){
 try{audioEncoder=new AudioEncoder({output:function(chunk,meta){audioPackets.push({chunk:chunk,meta:meta,kind:"audio"});},error:function(err){audioError=err;}});audioEncoder.configure(audioConfig);}
 catch(err){useAudio=false;audioEncoder=null;post("warn",{message:"AAC encoder could not start; exporting silent MP4: "+String(err.message||err)});}
 }
-videoEncoder.configure(videoSupport.config||videoConfig);
 const total=Math.round(seconds*rate),step=1000000/rate;
 let audioCursor=0;
 const audioLength=useAudio?Math.min(audioPcm.left.length,audioPcm.right.length,Math.floor(seconds*44100)):0;
@@ -85,10 +84,8 @@ const frame=new VideoFrame(canvas,{timestamp:Math.round(i*step),duration:Math.ro
 videoEncoder.encode(frame,{keyFrame:i===0||i%(rate*2)===0});
 frame.close();
 if(useAudio){
-const endSample=Math.min(audioLength,Math.floor((i+1)*44100/rate));
-encodeAudioUntil(endSample);
-if(useAudio&&audioEncoder&&audioEncoder.encodeQueueSize>8)await audioEncoder.flush().catch(function(err){audioError=err;});
-if(audioError)disableAudio(String(audioError.message||audioError));
+try{const endSample=Math.min(audioLength,Math.floor((i+1)*44100/rate));encodeAudioUntil(endSample);if(useAudio&&audioEncoder&&audioEncoder.encodeQueueSize>8)await audioEncoder.flush();if(audioError)throw audioError;}
+catch(err){disableAudio(String(err&&err.message||err));}
 }
 while(videoEncoder.encodeQueueSize>8){await new Promise(function(resolve){setTimeout(resolve,8);});if(videoError)throw videoError;}
 if(i%6===0){post("progress",{value:(i+1)/total,frame:i+1,total:total});await new Promise(function(resolve){setTimeout(resolve,0);});}
@@ -99,14 +96,11 @@ if(useAudio&&audioEncoder){
 try{encodeAudioUntil(audioLength);if(audioError)throw audioError;await audioEncoder.flush();if(audioError)throw audioError;}
 catch(err){disableAudio(String(err&&err.message||err));}
 }
-const muxOptions={target:new lib.ArrayBufferTarget(),fastStart:"in-memory",video:{codec:"avc",width:1080,height:1920,frameRate:60}};
-if(useAudio&&audioPackets.length)muxOptions.audio={codec:"aac",numberOfChannels:2,sampleRate:44100};
-const muxer=new lib.Muxer(muxOptions);
-const packets=videoPackets.concat(useAudio?audioPackets:[]);
-packets.sort(function(a,b){return a.chunk.timestamp-b.chunk.timestamp||(a.kind==="video"?-1:1);});
-for(let i=0;i<packets.length;i++){const p=packets[i];if(p.kind==="video")muxer.addVideoChunk(p.chunk,p.meta);else muxer.addAudioChunk(p.chunk,p.meta);}
-muxer.finalize();
-post("file",{blob:new Blob([muxOptions.target.buffer],{type:"video/mp4"}),hasAudio:!!(useAudio&&audioPackets.length)});
+function createMuxedOutput(includeAudio){const options={target:new lib.ArrayBufferTarget(),fastStart:"in-memory",video:{codec:"avc",width:1080,height:1920,frameRate:60}};if(includeAudio)options.audio={codec:"aac",numberOfChannels:2,sampleRate:44100};const muxer=new lib.Muxer(options),packets=videoPackets.concat(includeAudio?audioPackets:[]);packets.sort(function(a,b){return a.chunk.timestamp-b.chunk.timestamp||(a.kind==="video"?-1:1);});for(let i=0;i<packets.length;i++){const p=packets[i];if(p.kind==="video")muxer.addVideoChunk(p.chunk,p.meta);else muxer.addAudioChunk(p.chunk,p.meta);}muxer.finalize();return options.target.buffer;}
+let outputBuffer=null,hasAudio=!!(useAudio&&audioPackets.length);
+try{outputBuffer=createMuxedOutput(hasAudio);}
+catch(err){if(!hasAudio)throw err;post("warn",{message:"AAC muxing failed; rebuilding a silent MP4: "+String(err&&err.message||err)});hasAudio=false;outputBuffer=createMuxedOutput(false);}
+post("file",{blob:new Blob([outputBuffer],{type:"video/mp4"}),hasAudio:hasAudio});
 }catch(err){post("error",{message:String(err&&err.message||err)});}
 finally{try{videoEncoder.close();}catch(_){ }if(audioEncoder){try{audioEncoder.close();}catch(_){ }}}
 }
