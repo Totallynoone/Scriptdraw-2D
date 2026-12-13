@@ -12,7 +12,8 @@
 ## Main thread
 
 - Owns the UI, scene list and visible canvas.
-- Stores scene descriptors: name, source code, duration, outgoing transition type and transition duration.
+- Stores scene descriptors: name, source code, duration, versioned motion data, outgoing transition type and transition duration.
+- Validates each scene's Motion Data JSON without discarding invalid editor text; sends valid edits to the Worker for immediate preview refresh.
 - Sends shader settings (enabled, intensity, speed, opacity) to the rendering Worker.
 - Validates the manual function signature and size before sending code to the rendering Worker.
 - Transfers the visible canvas to an OffscreenCanvas-backed rendering Worker.
@@ -29,10 +30,17 @@ Each scene descriptor sent to the Worker contains:
 - `duration`: scene duration in seconds.
 - `transition`: outgoing transition to the next scene: `crossfade`, `wipe`, `slide`, `zoom` or `none`.
 - `transitionDuration`: transition duration, clamped to 0.1–2.0 seconds.
+- `motion`: versioned `{ version: 1, parameters: [...] }` data. Tracks have stable IDs, unique parameter names, a type and scene-local keyframes with stable IDs, time, value and outgoing easing.
 
 The editor supports add, select, reorder and delete. Total project duration is capped at 60 seconds.
 
 ## Rendering Worker
+
+- Embeds a pure `MotionEngine` in the Worker; it has no DOM dependencies and is available during preview, seeking and export.
+- Normalizes and stably sorts each track's keyframes, then uses binary search to find the active segment at the scene-local timestamp.
+- Evaluates number, angle (shortest-path), vec2, RGBA colour and discrete tracks with linear, ease-in, ease-out, ease-in-out, back-out and elastic-out easing.
+- Adds evaluated values to the existing renderer metadata as `meta.motion`; the `function render(ctx, time, meta)` signature remains unchanged.
+- Uses the same `renderFrame` path for preview and MP4 export, so motion evaluation is deterministic at a given scene-local time.
 
 - Receives a scene descriptor array through `init` / `compile`.
 - Compiles each render function in the Worker.
@@ -60,7 +68,7 @@ function render(ctx, time, meta) {
 }
 ```
 
-The Worker supplies logical dimensions, scene duration, frame rate, scene index/count, total duration, audio-reactivity values and subtitle text. Export frame `i` is rendered at `i / fps`.
+The Worker supplies logical dimensions, scene duration, frame rate, scene index/count, total duration, audio-reactivity values, subtitle text and evaluated keyframe values in `meta.motion`. Export frame `i` is rendered at `i / fps`.
 
 ## TTS Worker and audio
 
