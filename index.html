@@ -345,8 +345,6 @@ function setTimeUI(t){
 }
 function narrationText(){return $("narration").value.trim().replace(/\s+/g," ");}
 
-function narrationText(){return $("narration").value.trim().replace(/\s+/g," ");}
-
 function splitChunks(text){const out=[];let cur="";text.split(" ").forEach(function(w){cur=cur?cur+" "+w:w;if(cur.length>=26||/[.!?;]$/.test(w)||(cur.length>=14&&/,$/.test(w))){out.push(cur);cur="";}});if(cur)out.push(cur);return out;}
 
 function plan(){const text=narrationText();if(!text){$("narrNote").textContent="";return{cues:[]};}const cues=[];let note;if(ttsResult&&ttsResult.text===text&&ttsResult.segments&&ttsResult.segments.length){ttsResult.segments.forEach(function(seg){const chunks=splitChunks(seg.text),words=seg.text.split(" ").length,per=(seg.end-seg.start)/words;let t=seg.start;chunks.forEach(function(c){const d=c.split(" ").length*per;cues.push({start:t,end:t+d,text:c});t+=d;});});const dur=ttsResult.pcm.length/ttsResult.rate;note=dur.toFixed(1)+"s voice · "+Math.round(dur/text.split(" ").length*1000)+" ms/word"+(dur>duration-.1?" · longer than video":"");}else{const est=text.length/14,chunks=splitChunks(text),lens=chunks.map(function(c){return c.length+6;}),sum=lens.reduce(function(a,b){return a+b;},0),span=Math.min(duration-.3,est);let t=.15;chunks.forEach(function(c,i){const d=lens[i]/sum*span;cues.push({start:t,end:t+d,text:c});t+=d;});note="≈"+est.toFixed(1)+"s spoken (estimate until voice is generated)"+(est>duration-.3?" · too long, trim it":"");}$("narrNote").textContent=note;return{cues:cues};}
