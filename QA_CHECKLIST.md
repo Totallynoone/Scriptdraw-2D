@@ -33,6 +33,19 @@ Mark an item complete only after actually performing the test. Record browser/de
 - [ ] Very short adjacent scenes do not overlap transition windows incorrectly.
 - [ ] Preview and MP4 export use identical transition timing and composition.
 
+## Liquid WebGL background
+
+- [ ] Enable/disable toggle.
+- [ ] GLSL shader compiles on target WebGL implementation.
+- [ ] 3D simplex noise produces a flowing liquid distortion.
+- [ ] Intensity, speed and opacity controls update the shader.
+- [ ] WebGL canvas resizes for preview/export dimensions.
+- [ ] Shader output is included in MP4 export.
+- [ ] WebGL unavailable path disables shader and leaves 2D renderer usable.
+- [ ] WebGL context-loss path disables shader without breaking the renderer.
+- [ ] Shader rendering pauses when disabled.
+- [ ] Mobile GPU use, heat and battery consumption are acceptable.
+
 ## Rendering and export
 
 - [ ] OffscreenCanvas preview displays correctly.
@@ -53,16 +66,6 @@ Mark an item complete only after actually performing the test. Record browser/de
 - [ ] Cache warnings and unsupported Cache Storage are handled.
 - [ ] Browser speech fallback is distinguishable from Kokoro output.
 - [ ] Narration and music mix without clipping or timing drift.
-
-## Liquid WebGL background (planned)
-
-- [ ] WebGL context initialises and resizes correctly.
-- [ ] Toggle pauses/releases shader work when disabled.
-- [ ] Shader controls update the visible effect.
-- [ ] Context loss is handled.
-- [ ] Fallback works when WebGL is unavailable.
-- [ ] Shader background is included in exported MP4 frames.
-- [ ] Mobile GPU use, heat and battery consumption are acceptable.
 
 ## Target browsers/devices
 
