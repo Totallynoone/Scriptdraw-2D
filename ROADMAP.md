@@ -39,7 +39,23 @@ A checked box means implemented in source, not necessarily device-tested.
 - [ ] Compile and visually inspect shader on desktop and Android GPUs.
 - [ ] Measure mobile GPU use, heat and battery consumption.
 
-## M3 — Creator workflow
+
+## M3 — Keyframe motion engine foundation (implemented in source; QA pending)
+
+- [x] Versioned per-scene motion data with stable IDs.
+- [x] Scene-local keyframe times.
+- [x] Deterministic evaluator shared by preview and MP4 export through the render Worker.
+- [x] Numeric, angle, vec2, RGBA colour and discrete interpolation.
+- [x] Linear, Ease In, Ease Out, Ease In/Out, Back Out and Elastic Out easing.
+- [x] Expose evaluated values through `meta.motion` while preserving the renderer contract.
+- [x] Per-scene JSON editor, validation, invalid-text retention and reset example.
+- [x] Synthwave `titleX` proof of concept.
+- [x] Node unit-test file for evaluator edge cases.
+- [ ] Run `node --test motion-engine.test.mjs` in a local Node environment.
+- [ ] Browser QA: scrub, play, edit JSON live, switch scenes and export MP4.
+- [ ] Verify scene transition boundaries and performance on Android Chrome / Samsung Internet.
+
+## M4 — Creator workflow
 
 - [ ] Save/load projects locally.
 - [ ] Scene templates and reusable code snippets.
