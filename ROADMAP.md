@@ -27,16 +27,17 @@ A checked box means implemented in source, not necessarily device-tested.
 - [ ] Browser integration QA for scene editing and all transitions.
 - [ ] Verify exported MP4 transition parity and frame timing on target browsers.
 
-## M2 — Liquid WebGL background
+## M2 — Liquid WebGL background (implemented in source; GPU QA pending)
 
-- [ ] Independent WebGL shader layer.
-- [ ] Procedural liquid distortion using 3D simplex noise.
-- [ ] Enable/disable toggle.
-- [ ] Intensity, speed and opacity controls.
-- [ ] Pause rendering when hidden or disabled.
-- [ ] WebGL context-loss handling and 2D fallback.
-- [ ] Deterministic time input for export rendering.
-- [ ] Composite shader output into MP4 frames, not preview-only.
+- [x] Worker-owned OffscreenCanvas WebGL layer.
+- [x] GLSL procedural liquid distortion using 3D simplex noise.
+- [x] Enable/disable toggle.
+- [x] Intensity, speed and opacity controls.
+- [x] Deterministic time input from render timestamp.
+- [x] Composite shader output into preview and MP4 frames.
+- [x] WebGL initialisation failure and context-loss warning path.
+- [ ] Compile and visually inspect shader on desktop and Android GPUs.
+- [ ] Measure mobile GPU use, heat and battery consumption.
 
 ## M3 — Creator workflow
 
