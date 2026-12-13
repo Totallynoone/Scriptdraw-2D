@@ -1,5 +1,15 @@
 # Changelog
 
+## 2026-12-13 — Keyframe motion engine foundation
+- Added a versioned per-scene motion data model with stable track/keyframe IDs and scene-local seconds.
+- Added deterministic Worker-side evaluation with binary-search segment lookup and stable duplicate-time ordering.
+- Added number, angle, vec2, RGBA colour and discrete interpolation.
+- Added Linear, Ease In/Out/In-Out, Back Out and Elastic Out easing.
+- Exposed evaluated tracks through `meta.motion` without changing the existing renderer signature.
+- Added a per-scene JSON editor with validation, error feedback, and reset-to-example control.
+- Updated the built-in Synthwave title to demonstrate a `titleX` track.
+- Added Node built-in unit tests for the embedded evaluator; browser/device integration QA remains pending.
+
 ## 2026-12-13 — Liquid WebGL background
 - Added a Worker-owned OffscreenCanvas WebGL background renderer.
 - Added a GLSL fragment shader using 3D simplex noise for procedural liquid distortion.
