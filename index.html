@@ -330,6 +330,7 @@ function loadAnimation(){
     saveActiveScene();
     scenes.forEach(function(scene){scene.code=validateManualCode(scene.code);});
     duration=scenes.reduce(function(sum,scene){return sum+scene.duration;},0);
+    if(duration>60)throw Error("Total project duration cannot exceed 60 seconds.");
     $("loadBtn").disabled=true;
     setStatus("Compiling animation…","text-violet-400");
     log("Validating manual render function and compiling it in the Worker.");
