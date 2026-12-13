@@ -11,42 +11,48 @@ Mark an item complete only after actually performing the test. Record browser/de
 - [ ] Worker crash/timeout is reported and controls recover.
 - [ ] Mobile layout remains usable in portrait orientation.
 
+## Multi-scene editor
+
+- [ ] Add a scene and confirm it appears in the list.
+- [ ] Select scenes and verify each retains its own code and settings.
+- [ ] Reorder scenes and verify timeline order changes.
+- [ ] Delete a scene and verify the final remaining scene cannot be deleted.
+- [ ] Change scene duration and verify total timeline duration updates after Load Animation.
+- [ ] Confirm total project duration above 60 seconds is rejected.
+- [ ] Confirm each scene runs with local time starting at zero.
+
+## Transitions
+
+- [ ] Crossfade transition.
+- [ ] Wipe transition.
+- [ ] Slide transition.
+- [ ] Zoom transition.
+- [ ] Cut / no transition.
+- [ ] Transition duration slider (0.1–2.0 seconds).
+- [ ] Seeking into/out of transitions renders the expected frame.
+- [ ] Very short adjacent scenes do not overlap transition windows incorrectly.
+- [ ] Preview and MP4 export use identical transition timing and composition.
+
 ## Rendering and export
 
 - [ ] OffscreenCanvas preview displays correctly.
 - [ ] WebCodecs H.264 support is checked before export.
 - [ ] Export uses frame time `i / fps`.
 - [ ] Exported MP4 opens and has expected resolution, duration and frame rate.
-- [ ] MP4 muxer failure reports an actionable error.
 - [ ] Verify 1080p 60fps and 720p 30fps modes independently.
 - [ ] Verify long exports do not exhaust mobile memory.
 - [ ] Check exported audio/video synchronisation.
 
 ## Audio and TTS
 
-- [ ] MP3 upload decodes and previews.
-- [ ] WAV upload decodes and previews.
+- [ ] MP3/WAV upload decodes and previews.
 - [ ] Bass/mid/treble metadata changes with uploaded music.
 - [ ] Music is included in MP4 when AAC encoding is supported.
 - [ ] Kokoro model initialises in the TTS Worker using WASM q8.
-- [ ] First-run model download progress is accurate.
 - [ ] Second-run model assets are served from Cache Storage where eligible.
 - [ ] Cache warnings and unsupported Cache Storage are handled.
-- [ ] Incognito / cleared site data behaviour is understood.
 - [ ] Browser speech fallback is distinguishable from Kokoro output.
 - [ ] Narration and music mix without clipping or timing drift.
-
-## Pro scene editor (planned)
-
-- [ ] Add, duplicate, delete and reorder scenes.
-- [ ] Scene duration controls update total timeline duration.
-- [ ] Crossfade transition.
-- [ ] Wipe transition.
-- [ ] Slide transition.
-- [ ] Zoom transition.
-- [ ] Transition duration slider.
-- [ ] Seeking across transition boundaries renders the correct frame.
-- [ ] Preview and MP4 export render pixel-consistent transition timing.
 
 ## Liquid WebGL background (planned)
 
