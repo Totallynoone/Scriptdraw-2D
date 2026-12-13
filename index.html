@@ -66,7 +66,7 @@ function encodeAudioUntil(sampleLimit){
 if(!useAudio||!audioEncoder)return;
 if(audioError){disableAudio(String(audioError.message||audioError));return;}
 while(audioCursor<sampleLimit&&audioCursor<audioLength){
-const count=Math.min(1024,audioLength-audioCursor),data=new Float32Array(count*2);
+const count=Math.min(1024,sampleLimit-audioCursor,audioLength-audioCursor),data=new Float32Array(count*2);
 data.set(audioPcm.left.subarray(audioCursor,audioCursor+count),0);
 data.set(audioPcm.right.subarray(audioCursor,audioCursor+count),count);
 const chunk=new AudioData({format:"f32-planar",sampleRate:44100,numberOfFrames:count,numberOfChannels:2,timestamp:Math.round(audioCursor/44100*1000000),data:data});
