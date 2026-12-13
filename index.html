@@ -325,7 +325,7 @@ function handleWorkerMessage(event){
     playing=false;$("playBtn").textContent="▶ Play";stopMedia();
     if(!exporting)clearWatchdog();
   }else if(msg.type==="error"){
-    log("Worker: "+msg.message);setStatus("Compile/render error: "+msg.message,"text-rose-400");
+    clearWatchdog();log("Worker: "+msg.message);setStatus("Compile/render error: "+msg.message,"text-rose-400");
     if(exporting)finishExportUI();
   }else if(msg.type==="progress"){
     setWatchdog(20000,"Export worker timed out; terminated.");
